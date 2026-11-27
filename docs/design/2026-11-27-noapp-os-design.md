@@ -48,7 +48,7 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
 | Where the AI runs | **Hybrid**: small local model for system control and quick answers (free, offline, private); cloud model for making things | Cloud only: costs money per request and needs internet. Local only: too weak on most laptops |
 | Interface | OS-style desktop with the **AI in the dock** (see the interface prototype) | Dashboard or web-page layout: founder rejected it as "not like an OS" |
 | License | **Apache-2.0** | GPL-3.0: keeps forks open but discourages company contributors |
-| Migration | **Ubuntu: install on top. Windows: migration assistant + installer** (section 7) | Fresh install only: too much friction for switchers |
+| Migration | **Ubuntu: install on top. Windows: migration assistant + installer** (section 8) | Fresh install only: too much friction for switchers |
 
 ## 5. Architecture
 
@@ -110,11 +110,11 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
   
   Animations, macros and tracked changes are out of scope for v1. A test suite of 30 real-world sample files is checked in both suites before each release.
 
-### 5.6 Platform target
-*My call:* Ubuntu 26.04 LTS on x86_64 first, arm64 later. Minimum 8 GB RAM; no GPU required.
-
 ### 5.5 Built-in apps
 Files, Browser, Docs, Sheets, Slides, Photos, Music, Calculator, Notes, Camera, Messages and Settings. Proposal: wrap proven open-source apps where they exist (Firefox or Chromium, OnlyOffice) and build the simple ones in the shell's web stack.
+
+### 5.6 Platform target
+*My call:* Ubuntu 26.04 LTS on x86_64 first, arm64 later. Minimum 8 GB RAM; no GPU required.
 
 ## 6. Interface
 
@@ -126,14 +126,117 @@ The prototype canvas (5 screens: Lock, Desktop, Control centre, Overview, Apps) 
 
 `prototype/concept.html` is the first concept page. The full interface prototype (5 screens) is shared on request and will be added to `prototype/` as screenshots.
 
-## 7. Installer and migration
+## 7. Everything an operating system must do
 
-### 7.1 From Ubuntu (first path to ship)
+No-App OS is a complete OS, not an assistant bolted onto one. Every area below exists as a normal setting, so people who like menus still have them. Every area can also be changed by asking. The phase column refers to the roadmap (section 10).
+
+### 7.1 Personalisation
+
+| Area | What users get | Ask it | Phase |
+|---|---|---|---|
+| Wallpaper | Built-in set (Dawn, Night, Monsoon...), your own photos, a slideshow, and wallpaper that follows the time of day | "Use my Ooty photos as wallpaper, change daily" | 1 |
+| Light and dark | Light, dark, or automatic by sunset | "Go dark after 7 pm" | 1 |
+| Accent colour | Pick any colour, or take it from the wallpaper | "Make it green" | 3 |
+| Text and size | Text size, display zoom, a choice of fonts, bold text | "Make everything bigger" | 1 |
+| Desktop | Show or hide icons; arrange, sort and snap them to a grid; widgets (clock, weather, calendar, notes) | "Put a clock and today's weather on my desktop" | 3 |
+| Dock | Position (bottom, left, right), size, auto-hide, pinned apps | "Move the dock to the left" | 3 |
+| Lock screen | Its own wallpaper, clock style, what shows while locked (summary on or off) | "Don't show my notes on the lock screen" | 3 |
+| Sounds | Sound themes, alert sounds, start-up sound on or off | "Make notification sounds quieter" | 3 |
+| Icons and cursor | Icon styles, cursor size and colour | "Bigger mouse pointer" | 3 |
+| Themes | Theme packs (wallpaper + colours + sounds + icons) that can be shared as a file | "Make a theme from my bakery's colours" | 3 |
+| Profile picture | Photo, avatar, or initials | — | 1 |
+
+### 7.2 Personalising the AI itself
+
+| Area | What users get | Phase |
+|---|---|---|
+| Name and voice | Rename the assistant; choose from several on-device voices | 3 |
+| Tone | Brief or chatty; formal or friendly; reply language | 1 |
+| How proactive | Off, or gentle suggestions ("your disk is nearly full"), or a morning summary | 1 |
+| Memory | "What I remember about you" page: see, edit or delete every remembered fact (your name, family members' names, your shop, preferred formats). Memory stays on the device. One switch turns memory off. | 2 |
+| Permission tiers | Move any action between "Just does it", "Asks first" and "Off" (never "User only" actions) | 1 |
+| Cloud | "This device only" or "Device + cloud", and per-folder consent | 1 |
+
+### 7.3 Language and region
+- Interface language: English first, then Tamil and Hindi, then more through community translation.
+- Keyboard layouts and input methods, including Tamil and Hindi typing (transliteration and phonetic layouts).
+- Region formats: date, time, currency (₹ by default in India), number grouping (lakh/crore), first day of week, and units.
+
+### 7.4 People and accounts
+
+| Area | What users get | Phase |
+|---|---|---|
+| Multiple users | A separate desktop, files and AI memory for each person | 3 |
+| Kids profiles | Simple home screen, app and website limits, screen-time limits, and an AI that answers at their level and never makes purchases | 3 |
+| Guest mode | Use the computer without seeing anyone's files; wiped at log-out | 3 |
+| Sign-in | Password, PIN, fingerprint, face (where hardware supports it) | 1 (password), 3 (rest) |
+| Parental controls | Managed from the parent's account, with weekly reports | 3 |
+
+### 7.5 Accessibility
+Required from Phase 1, not bolted on later:
+- screen reader (Orca);
+- magnifier;
+- high contrast;
+- larger text and pointer;
+- reduced motion;
+- captions for voice replies;
+- sticky keys;
+- full keyboard control of the shell.
+
+The AI is an accessibility tool in its own right ("read this page to me", "click Submit"), always with the same permission tiers.
+
+### 7.6 Hardware and connections
+
+| Area | What users get | Phase |
+|---|---|---|
+| Displays | Multiple monitors, arrangement, scaling, night light, projector mode | 1 (basic), 3 |
+| Wi-Fi and network | Wi-Fi, mobile hotspot, wired, VPN, proxy, data saver on metered connections | 1 |
+| Bluetooth | Pair earphones, speakers, keyboards, mice | 1 |
+| Sound | Output and input choice, per-app volume, mic test | 1 |
+| Printers and scanners | Automatic set-up for common models; "scan this as PDF" | 1 (print), 3 (scan) |
+| Power and battery | Battery saver, sleep timers, lid behaviour, battery health | 1 |
+| Phone | Send files and see notifications from an Android phone (KDE Connect protocol) | 3 |
+| Input | Touchpad gestures, mouse speed, keyboard shortcuts | 1 |
+
+### 7.7 Everyday system features
+
+| Area | What users get | Phase |
+|---|---|---|
+| Notifications | Notification centre, Focus mode, per-app control, quiet hours | 1 |
+| Search | One search for apps, files, settings and made things; also through the ask bar | 1 |
+| Windows | Snap to halves and quarters, Overview, workspaces (Spaces) | 3 |
+| Clipboard | History, pin items, paste as plain text | 3 |
+| Screenshots and recording | Whole screen, window or area; screen recording; "annotate this" | 3 |
+| Files | Bin with 30-day restore, file sharing on the local network, USB drives, cloud drive connectors | 1 (Bin), 3 |
+| Default apps | Choose the browser, mail, music and PDF apps | 3 |
+| Startup apps | See and control what starts at login | 3 |
+| Date and time | Automatic, time zone, 12 or 24 hours | 1 |
+
+### 7.8 Keeping it safe and healthy
+
+| Area | What users get | Phase |
+|---|---|---|
+| Updates | Automatic, installed overnight; a snapshot before each update; one-click rollback if something breaks | 1 |
+| Backup | Scheduled backup of personal files to a USB drive or network folder; restore wizard | 3 |
+| Security | Disk encryption option in the installer, firewall on by default, app sandboxing (Flatpak), Secure Boot support | 1 (firewall), 4 |
+| Privacy dashboard | One page with camera/mic/location use, what went to the cloud and when, and what the AI remembers | 2 |
+| Recovery | Recovery mode from the boot menu, "go back to yesterday" from snapshots, and reset to factory settings (keep or delete files) | 3, 4 |
+| Remote help | A family member or support person can view and help, only with an on-screen code and the user's OK | 4 |
+| Diagnostics | Crash reports, opt-in only, with a preview of what is sent | 2 |
+
+### 7.9 For power users
+- The terminal, the full Ubuntu package system and normal Linux tools stay available. Nothing is hidden or locked.
+- A "Show me how" switch makes the AI show the command or setting it used, so people can learn.
+- Developer mode: SSH, containers and development tools installable with one ask.
+
+## 8. Installer and migration
+
+### 8.1 From Ubuntu (first path to ship)
 - Add the project's apt repository, then `apt install noapp-desktop`. This installs agentd, the shell and the built-in apps as a new login session.
 - Existing files, apps and settings stay. The user picks "No-App OS" at the login screen and can switch back any time.
 - Snapshots need btrfs. On ext4, the first-run assistant explains that undo is limited and offers a guided conversion later.
 
-### 7.2 From Windows
+### 8.2 From Windows
 **Migration assistant (a small Windows app, run before switching):**
 1. **Checks the PC:** 64-bit CPU, RAM, free disk space, Secure Boot state, and whether BitLocker is on. BitLocker must be suspended before resizing, so the assistant explains and guides this step.
 2. **Backs up:** strongly recommends a full backup to an external drive or the cloud before anything else.
@@ -156,17 +259,17 @@ The prototype canvas (5 screens: Lock, Desktop, Control centre, Overview, Apps) 
 
 Proposal for the installer engine: **Calamares** (brandable, used by many distros, supports dual boot). Alternative: Ubuntu's own installer. *Builder's call after a spike.*
 
-### 7.3 Migration safety rules
+### 8.3 Migration safety rules
 - Never delete or overwrite a partition without explicit, specific confirmation.
 - Never touch an encrypted (BitLocker) volume without the user unlocking or suspending it themselves.
 - A failed install must leave Windows bootable.
 
-## 8. Privacy and business
+## 9. Privacy and business
 - On-device by default. Cloud requests are visible, opt-in and switchable off.
 - Free: the whole OS plus local AI. Paid: higher cloud usage (pricing open).
 - No ads, and no selling of user data.
 
-## 9. Roadmap
+## 10. Roadmap
 
 | Phase | What | Install path |
 |---|---|---|
@@ -175,12 +278,12 @@ Proposal for the installer engine: **Calamares** (brandable, used by many distro
 | 3 | Full OS feel: built-in apps, control centre, Overview, Bin, lock screen; browser and Flatpak | Ubuntu |
 | 4 | Own OS: branded ISO, Calamares installer, Windows migration assistant | USB installer + Windows assistant |
 
-## 10. Open questions (founder)
+## 11. Open questions (founder)
 1. Final project name, and a trademark check on it.
 2. Who uses the first version. If outside testers come before Phase 4, they need a ready-made install image and a way to send feedback much earlier.
 3. How cloud AI is paid for: user brings their own API key, the project runs a metered service with a free monthly allowance, or both. A metered service needs accounts, rate limits and abuse controls built in Phase 2.
 
-## 11. Left to the builder
+## 12. Left to the builder
 - Compositor and WebView stack for the shell.
 - Local model and runtime choice, based on benchmarks.
 - Internal document format and export libraries.
