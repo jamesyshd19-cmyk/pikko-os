@@ -69,7 +69,7 @@ impl UndoStore for FakeUndo {
             id: n.to_string(),
             label: plan.summary.clone(),
             created: SystemTime::now(),
-            kind: SnapshotKind::System,
+            kind: SnapshotKind::Files { staged: vec![] },
         })
     }
     async fn restore(&self, _: &Snapshot) -> Result<(), UndoError> {
@@ -430,4 +430,45 @@ async fn two_concurrent_undos_never_restore_the_same_snapshot() {
     let (a, b) = tokio::join!(f.exec.undo_last(), f.exec.undo_last());
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(f.undo.restore_count.load(SeqCst), 2);
+}
+
+struct RefusingInstall;
+
+#[async_trait]
+impl Tool for RefusingInstall {
+    fn name(&self) -> &'static str { "apps.refuse" }
+    fn action(&self) -> &'static str { "apps.install" }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: "apps.install".into(), summary: "Install X".into(), details: vec![], needs_undo: true })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        Ok(Outcome::Refused { message: "stopped half way".into() })
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_after_a_system_snapshot_is_not_rolled_back_automatically() {
+    let runner = FakeRunner::new("42");
+    let mut reg = Registry::new();
+    reg.register(Box::new(RefusingInstall));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(BtrfsSnapper { runner: Arc::new(runner.clone()) }),
+    );
+    let id = match exec.submit(call("apps.refuse"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        other => panic!("{other:?}"),
+    };
+    match exec.approve(id).await.unwrap() {
+        Outcome::Refused { message } => {
+            assert!(message.contains("partly"), "{message}");
+            assert!(message.contains("pikko undo"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(runner.calls().iter().all(|c| c.get(1).map(String::as_str) != Some("undochange")));
+    // The snapshot stays in the history so the user can undo it.
+    assert!(exec.history()[0].snapshot.is_some());
 }

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::tier::{Policy, PolicyError, Tier};
 use crate::tool::{ActionPlan, Outcome, Registry, ToolCall};
-use crate::undo::{Snapshot, UndoStore};
+use crate::undo::{Snapshot, SnapshotKind, UndoStore};
 
 #[derive(Debug, Clone)]
 pub enum Submit {
@@ -226,6 +226,16 @@ impl Executor {
                 other => ExecError::UndoUnavailable(other.to_string()),
             })?;
         match tool.apply(&pending.plan, &pending.call.args).await {
+            Ok(Outcome::Refused { message }) if matches!(snapshot.kind, SnapshotKind::System) => {
+                // A system snapshot rolls back everything since it was taken, so it
+                // is never applied on its own. Keep it for the user to decide.
+                self.record(&pending.plan, Some(snapshot));
+                Ok(Outcome::Refused {
+                    message: format!(
+                        "{message} This was only partly done. Running `pikko undo` can put things back the way they were."
+                    ),
+                })
+            }
             Ok(Outcome::Refused { message }) => {
                 // The tool changed its mind: nothing happened, so undo the snapshot work.
                 match self.undo.restore(&snapshot).await {
