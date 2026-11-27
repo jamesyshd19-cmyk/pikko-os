@@ -44,3 +44,22 @@ pub fn strip_control(text: &str, keep_newlines: bool) -> String {
     }
     out
 }
+
+/// Writes a file atomically: a temporary file in the same folder, flushed to
+/// disk, then renamed over the target. A crash leaves the old file or the new
+/// one, never half of one.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}

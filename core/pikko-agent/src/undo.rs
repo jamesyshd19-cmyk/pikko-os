@@ -512,41 +512,67 @@ fn mark_restored(dir: &Path) {
     {
         m.restored = true;
         if let Ok(json) = serde_json::to_vec_pretty(&m) {
-            let _ = fs::write(&file, json);
+            let _ = crate::text::write_atomic(&file, &json);
         }
     }
 }
 
 /// Rebuilds the undo history for staged files from the manifests on disk,
-/// oldest first: (what it was, when, the restore point).
+/// oldest first: (what it was, when, the restore point). Every manifest that
+/// can't be used is mentioned on stderr.
 pub fn load_file_snapshots(staging: &Path) -> Vec<(String, SystemTime, Snapshot)> {
+    let (found, skipped) = load_file_snapshots_reporting(staging);
+    for reason in skipped {
+        eprintln!("Skipping a saved undo entry: {reason}");
+    }
+    found
+}
+
+/// Like [`load_file_snapshots`], but returns the reasons instead of printing them.
+pub fn load_file_snapshots_reporting(
+    staging: &Path,
+) -> (Vec<(String, SystemTime, Snapshot)>, Vec<String>) {
     let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(staging) else { return out };
+    let mut skipped = Vec::new();
+    let Ok(rd) = fs::read_dir(staging) else { return (out, skipped) };
     for entry in rd.flatten() {
         let dir = entry.path();
         let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
         if id == "cleanup" || !dir.is_dir() {
             continue;
         }
-        let Ok(text) = fs::read_to_string(dir.join("manifest.json")) else { continue };
-        let Ok(m) = serde_json::from_str::<Manifest>(&text) else { continue };
+        let text = match fs::read_to_string(dir.join("manifest.json")) {
+            Ok(t) => t,
+            Err(e) => {
+                skipped.push(format!("{id}: no readable manifest ({e})"));
+                continue;
+            }
+        };
+        let m = match serde_json::from_str::<Manifest>(&text) {
+            Ok(m) => m,
+            Err(e) => {
+                skipped.push(format!("{id}: the manifest is unreadable ({e})"));
+                continue;
+            }
+        };
         if m.restored {
             continue;
         }
         let created = SystemTime::UNIX_EPOCH + Duration::from_secs(m.created_unix);
         let snap = Snapshot {
-            id,
+            id: id.clone(),
             label: format!("Before: {}", m.summary),
             created,
             kind: SnapshotKind::Files { staged: m.staged },
         };
         if files_gone(&snap) {
+            skipped.push(format!("{id}: its files are no longer in the safe folder"));
             continue;
         }
         out.push((m.summary, created, snap));
     }
     out.sort_by_key(|(_, at, _)| *at);
-    out
+    (out, skipped)
 }
 
 /// Compares two files in chunks, so a huge file is never held in memory.
@@ -597,10 +623,9 @@ fn same_tree(a: &Path, b: &Path) -> bool {
 }
 
 fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), UndoError> {
-    fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(manifest)
         .map_err(|e| UndoError::Failed(format!("I couldn't write the restore list ({e})")))?;
-    fs::write(dir.join("manifest.json"), json)?;
+    crate::text::write_atomic(&dir.join("manifest.json"), &json)?;
     Ok(())
 }
 

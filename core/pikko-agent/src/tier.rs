@@ -215,7 +215,6 @@ pub fn save_policy(path: &std::path::Path, policy: &Policy) -> std::io::Result<(
 
 /// Same as [`save_policy`], for settings already rendered to TOML.
 pub fn save_policy_text(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -224,13 +223,7 @@ pub fn save_policy_text(path: &std::path::Path, text: &str) -> std::io::Result<(
     {
         std::fs::write(sibling(path, "bak"), old)?;
     }
-    let tmp = sibling(path, "tmp");
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
+    crate::text::write_atomic(path, text.as_bytes())
 }
 
 fn sibling(path: &std::path::Path, ext: &str) -> std::path::PathBuf {

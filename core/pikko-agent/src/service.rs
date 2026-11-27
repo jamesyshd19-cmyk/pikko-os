@@ -48,19 +48,7 @@ pub fn load_device_only(path: &std::path::Path) -> bool {
 
 /// Saves the switch atomically (temporary file, flush, rename).
 pub fn save_device_only(path: &std::path::Path, on: bool) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(if on { b"on\n" } else { b"off\n" })?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
+    crate::text::write_atomic(path, if on { b"on\n" } else { b"off\n" })
 }
 
 fn outcome_response(o: Outcome) -> Response {

@@ -321,3 +321,43 @@ async fn large_files_are_compared_correctly_in_chunks() {
     fs::write(&f, b"short").unwrap();
     assert!(store.restore(&snap).await.is_err());
 }
+
+#[tokio::test]
+async fn a_truncated_manifest_is_skipped_with_a_reason_and_does_not_crash() {
+    use pikko_agent::undo::load_file_snapshots_reporting;
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let a = tmp.path().join("a.zip");
+    fs::write(&a, b"a").unwrap();
+    let store = FallbackUndo::new(staging.clone());
+    let good = store.before(&plan("storage.delete", "Free up", vec![a.display().to_string()])).await.unwrap();
+
+    // A second batch whose manifest was cut short, plus one with no manifest.
+    fs::create_dir_all(staging.join("bad1")).unwrap();
+    fs::write(staging.join("bad1/manifest.json"), "{\"summary\": \"x\", \"created_un").unwrap();
+    fs::create_dir_all(staging.join("bad2")).unwrap();
+
+    let (found, skipped) = load_file_snapshots_reporting(&staging);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].2.id, good.id);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(skipped.iter().any(|m| m.contains("bad1") && m.contains("unreadable")), "{skipped:?}");
+    assert!(skipped.iter().any(|m| m.contains("bad2")), "{skipped:?}");
+    // The plain loader does not crash either.
+    assert_eq!(pikko_agent::undo::load_file_snapshots(&staging).len(), 1);
+}
+
+#[tokio::test]
+async fn manifests_are_written_atomically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let a = tmp.path().join("a.zip");
+    fs::write(&a, b"a").unwrap();
+    let store = FallbackUndo::new(staging.clone());
+    let snap = store.before(&plan("storage.delete", "x", vec![a.display().to_string()])).await.unwrap();
+    store.restore(&snap).await.unwrap();
+    let dir = staging.join(&snap.id);
+    let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    assert!(fs::read_to_string(dir.join("manifest.json")).unwrap().contains("\"restored\": true"));
+}
