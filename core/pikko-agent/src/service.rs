@@ -27,9 +27,23 @@ pub struct Service {
     pub device_only_path: Option<PathBuf>,
 }
 
-/// Reads the saved "This device only" switch. Missing or unreadable means off.
+/// Reads the saved "This device only" switch. Privacy fails closed: only a
+/// missing file or a clear "off" means off; anything unreadable or unclear
+/// keeps everything on this device.
 pub fn load_device_only(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path).map(|t| t.trim() == "on").unwrap_or(false)
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim() == "off" => false,
+        Ok(text) if text.trim() == "on" => true,
+        Ok(_) => {
+            eprintln!("The device-only setting file was unclear, so everything stays on this device.");
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            eprintln!("I couldn't read the device-only setting ({e}), so everything stays on this device.");
+            true
+        }
+    }
 }
 
 /// Saves the switch atomically (temporary file, flush, rename).

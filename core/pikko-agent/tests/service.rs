@@ -197,3 +197,39 @@ async fn at_most_five_calls_run_per_reply_and_the_rest_are_reported() {
     }
     assert_eq!(ran.load(SeqCst), 5);
 }
+
+#[tokio::test]
+async fn a_garbled_device_only_file_fails_closed() {
+    use pikko_agent::service::load_device_only;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("device_only");
+    assert!(!load_device_only(&file), "no file means the default (off)");
+    std::fs::write(&file, "off\n").unwrap();
+    assert!(!load_device_only(&file), "a clear off is respected");
+    for junk in [&b"\xff\xfe\x00"[..], b"maybe", b"", b"onn"] {
+        std::fs::write(&file, junk).unwrap();
+        assert!(load_device_only(&file), "{junk:?} must mean on");
+    }
+    // A path that can't be read as a file at all is also treated as on.
+    assert!(load_device_only(dir.path()));
+
+    std::fs::write(&file, b"\xff\xfe").unwrap();
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&cloud).await;
+    let store = MemoryStore::default();
+    pikko_agent::secrets::SecretStore::set(&store, pikko_agent::model::OPENROUTER_KEY, "k").unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut svc = service(vec![], &ran);
+    svc.chooser = ModelChooser::new(
+        Arc::new(ScriptedModel(vec![])),
+        format!("{}/v1", cloud.uri()),
+        "m".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    svc.chooser.set_device_only(load_device_only(&file));
+    svc.handle(Request::Ask { text: "make 3 slides about my bakery".into() }).await;
+}
