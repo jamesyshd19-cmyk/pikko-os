@@ -33,6 +33,11 @@ struct Args {
     device_only: bool,
 }
 
+/// Settings that could redirect where requests go are honoured in debug builds only.
+fn debug_env_or(name: &str, default: &str) -> String {
+    if cfg!(debug_assertions) { env_or(name, default) } else { default.to_string() }
+}
+
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
 }
@@ -62,8 +67,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
         env_or("PIKKO_LOCAL_URL", DEFAULT_LOCAL_URL),
         &env_or("PIKKO_LOCAL_MODEL", "llama3.2:3b"),
     ));
-    let cloud_url = env_or("PIKKO_CLOUD_URL", DEFAULT_CLOUD_URL);
+    let cloud_url = debug_env_or("PIKKO_CLOUD_URL", DEFAULT_CLOUD_URL);
     let cloud_model = env_or("PIKKO_CLOUD_MODEL", "openrouter/auto");
+    let fallback_price: f64 = env_or("PIKKO_FALLBACK_USD_PER_TOKEN", "0.00001")
+        .parse()
+        .unwrap_or(pikko_agent::model::DEFAULT_FALLBACK_USD_PER_TOKEN);
 
     if args.fake_system {
         let base = socket.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
@@ -114,6 +122,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
         secret_store(),
         Arc::new(SpendTracker::with_file(cap, data.join("spend.json"))),
     );
+    let chooser = chooser.with_fallback_price(fallback_price);
     chooser.set_device_only(args.device_only);
     Ok(Service { executor: Executor::new(policy, registry, undo), chooser, policy_path: Some(policy_path) })
 }

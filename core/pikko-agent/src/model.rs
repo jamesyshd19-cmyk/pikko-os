@@ -17,6 +17,8 @@ use crate::tool::ToolCall;
 
 pub const DEFAULT_CLOUD_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:11434/v1";
+/// Assumed price when a reply doesn't say what it cost: deliberately on the high side.
+pub const DEFAULT_FALLBACK_USD_PER_TOKEN: f64 = 0.00001;
 pub const OPENROUTER_KEY: &str = "openrouter-api-key";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +75,7 @@ pub struct SpendTracker {
     pub cap_usd_per_month: f64,
     state: Mutex<(i64, f64)>, // (month number, spent)
     file: Option<PathBuf>,
+    corrupt: bool,
 }
 
 /// Months since year 0 for a point in time, using the civil calendar.
@@ -92,7 +95,7 @@ fn month_number(t: SystemTime) -> i64 {
 
 impl SpendTracker {
     pub fn new(cap_usd_per_month: f64) -> Self {
-        SpendTracker { cap_usd_per_month, state: Mutex::new((0, 0.0)), file: None }
+        SpendTracker { cap_usd_per_month, state: Mutex::new((0, 0.0)), file: None, corrupt: false }
     }
 
     pub fn unlimited() -> Self {
@@ -101,11 +104,21 @@ impl SpendTracker {
 
     /// Keeps the month's total in a file so a restart doesn't reset the cap.
     pub fn with_file(cap_usd_per_month: f64, file: PathBuf) -> Self {
-        let saved = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<(i64, f64)>(&s).ok())
-            .unwrap_or((0, 0.0));
-        SpendTracker { cap_usd_per_month, state: Mutex::new(saved), file: Some(file) }
+        let (saved, corrupt) = match std::fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<(i64, f64)>(&text) {
+                Ok(v) => (v, false),
+                Err(_) => ((0, 0.0), true),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ((0, 0.0), false),
+            Err(_) => ((0, 0.0), true),
+        };
+        SpendTracker { cap_usd_per_month, state: Mutex::new(saved), file: Some(file), corrupt }
+    }
+
+    /// True when the saved spending record couldn't be read. The cloud stays
+    /// paused (nothing remains) rather than quietly starting from zero.
+    pub fn is_corrupt(&self) -> bool {
+        self.corrupt
     }
 
     pub fn record(&self, usd: f64) {
@@ -123,7 +136,7 @@ impl SpendTracker {
             *st = (month, 0.0);
         }
         st.1 += usd.max(0.0);
-        if let Some(f) = &self.file {
+        if let Some(f) = self.file.as_ref().filter(|_| !self.corrupt) {
             if let Some(dir) = f.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -132,6 +145,9 @@ impl SpendTracker {
     }
 
     pub fn remaining_at(&self, now: SystemTime) -> f64 {
+        if self.corrupt {
+            return 0.0;
+        }
         let st = self.state.lock().unwrap();
         let spent = if st.0 == month_number(now) { st.1 } else { 0.0 };
         (self.cap_usd_per_month - spent).max(0.0)
@@ -147,6 +163,7 @@ pub struct OpenAiCompatClient {
     pub spend: Arc<SpendTracker>,
     /// Text sent to a cloud service is scanned and secrets are hidden.
     mask: bool,
+    fallback_usd_per_token: f64,
     http: reqwest::Client,
 }
 
@@ -157,12 +174,46 @@ impl OpenAiCompatClient {
             .timeout(Duration::from_secs(120))
             .build()
             .expect("http client");
-        OpenAiCompatClient { base_url, model: model.into(), key, spend, mask, http }
+        OpenAiCompatClient {
+            base_url,
+            model: model.into(),
+            key,
+            spend,
+            mask,
+            fallback_usd_per_token: DEFAULT_FALLBACK_USD_PER_TOKEN,
+            http,
+        }
     }
 
     /// A model running on this device. No key, no masking, no cost.
     pub fn local(base_url: String, model: &str) -> Self {
         Self::build(base_url, model, None, Arc::new(SpendTracker::unlimited()), false)
+    }
+
+    /// Price per token to assume when a reply doesn't include its cost.
+    pub fn with_fallback_price(mut self, usd_per_token: f64) -> Self {
+        self.fallback_usd_per_token = usd_per_token;
+        self
+    }
+
+    /// What a cloud reply cost: the reported cost, else a cautious estimate.
+    fn cost_of(&self, reply: &Value, request_chars: usize) -> f64 {
+        let usage = &reply["usage"];
+        let reported = usage["cost"].as_f64().unwrap_or(0.0);
+        if !self.mask || reported > 0.0 {
+            return reported.max(0.0);
+        }
+        let mut tokens = usage["total_tokens"].as_u64().unwrap_or(0);
+        if tokens == 0 {
+            tokens = usage["prompt_tokens"].as_u64().unwrap_or(0)
+                + usage["completion_tokens"].as_u64().unwrap_or(0);
+        }
+        if tokens == 0 {
+            // No usage at all: roughly four characters per token, both ways.
+            let reply_chars = reply.to_string().len();
+            tokens = (((request_chars + reply_chars) / 4) as u64).max(1);
+        }
+        tokens as f64 * self.fallback_usd_per_token
     }
 
     /// A cloud model. Secrets are masked before anything is sent.
@@ -185,6 +236,11 @@ impl ChatClient for OpenAiCompatClient {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
         }
+        if self.mask {
+            // OpenRouter: include the cost of the request in the reply.
+            body["usage"] = json!({ "include": true });
+        }
+        let request_chars = body.to_string().len();
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut req = self.http.post(url).json(&body);
         if let Some(k) = &self.key {
@@ -196,8 +252,7 @@ impl ChatClient for OpenAiCompatClient {
             return Err(ModelError::Status(status.as_u16()));
         }
         let v: Value = resp.json().await.map_err(|_| ModelError::BadReply)?;
-        let cost = v["usage"]["cost"].as_f64().unwrap_or(0.0);
-        self.spend.record(cost);
+        self.spend.record(self.cost_of(&v, request_chars));
         parse_reply(&v)
     }
 }
@@ -233,6 +288,7 @@ pub struct ModelChooser {
     secrets: Arc<dyn SecretStore>,
     spend: Arc<SpendTracker>,
     device_only: AtomicBool,
+    fallback_usd_per_token: f64,
 }
 
 impl ModelChooser {
@@ -250,7 +306,13 @@ impl ModelChooser {
             secrets,
             spend,
             device_only: AtomicBool::new(false),
+            fallback_usd_per_token: DEFAULT_FALLBACK_USD_PER_TOKEN,
         }
+    }
+
+    pub fn with_fallback_price(mut self, usd_per_token: f64) -> Self {
+        self.fallback_usd_per_token = usd_per_token;
+        self
     }
 
     /// The "This device only" switch.
@@ -289,6 +351,13 @@ impl ModelChooser {
             ))
             .await;
         };
+        if self.spend.is_corrupt() {
+            return local(Some(
+                "I couldn't read your cloud spending record, so I've paused cloud AI to be safe and used this device instead."
+                    .into(),
+            ))
+            .await;
+        }
         if self.spend.remaining() <= 0.0 {
             return local(Some(
                 "You've reached your monthly limit for cloud AI, so I used this device instead.".into(),
@@ -300,7 +369,8 @@ impl ModelChooser {
             &self.cloud_model,
             key,
             self.spend.clone(),
-        );
+        )
+        .with_fallback_price(self.fallback_usd_per_token);
         match client.chat(msgs, tools).await {
             Ok(r) => Ok((r, Used::Cloud, None)),
             Err(ModelError::Status(401 | 403)) => {

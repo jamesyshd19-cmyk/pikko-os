@@ -160,3 +160,73 @@ async fn unreachable_local_gives_plain_message() {
     let err = c.chat_routed(Route::Local, &msgs(), &[]).await.unwrap_err();
     assert!(err.to_string().contains("on this device"));
 }
+
+#[tokio::test]
+async fn cloud_requests_ask_for_usage_and_local_ones_do_not() {
+    let s = server_with(ResponseTemplate::new(200).set_body_json(text_reply("ok"))).await;
+    let cloud = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), Arc::new(SpendTracker::new(5.0)));
+    cloud.chat(&msgs(), &[]).await.unwrap();
+    let local = OpenAiCompatClient::local(url(&s), "m");
+    local.chat(&msgs(), &[]).await.unwrap();
+    let reqs = s.received_requests().await.unwrap();
+    let body = |i: usize| serde_json::from_slice::<serde_json::Value>(&reqs[i].body).unwrap();
+    assert_eq!(body(0)["usage"], json!({"include": true}));
+    assert!(body(1).get("usage").is_none());
+}
+
+#[tokio::test]
+async fn missing_cost_is_estimated_from_tokens() {
+    let reply = json!({"choices":[{"message":{"content":"hi"}}],"usage":{"total_tokens":1000}});
+    let s = server_with(ResponseTemplate::new(200).set_body_json(reply)).await;
+    let spend = Arc::new(SpendTracker::new(1.0));
+    let c = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone());
+    c.chat(&msgs(), &[]).await.unwrap();
+    assert!((spend.remaining() - 0.99).abs() < 1e-9, "{}", spend.remaining());
+}
+
+#[tokio::test]
+async fn fallback_price_is_configurable_and_zero_cost_is_not_trusted() {
+    let reply = json!({"choices":[{"message":{"content":"hi"}}],"usage":{"cost":0,"prompt_tokens":600,"completion_tokens":400}});
+    let s = server_with(ResponseTemplate::new(200).set_body_json(reply)).await;
+    let spend = Arc::new(SpendTracker::new(10.0));
+    let c = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone()).with_fallback_price(0.001);
+    c.chat(&msgs(), &[]).await.unwrap();
+    assert!((spend.remaining() - 9.0).abs() < 1e-9, "{}", spend.remaining());
+}
+
+#[tokio::test]
+async fn no_usage_at_all_still_records_something() {
+    let s = server_with(ResponseTemplate::new(200).set_body_json(text_reply("a fairly long answer indeed"))).await;
+    let spend = Arc::new(SpendTracker::new(1.0));
+    let c = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone());
+    c.chat(&msgs(), &[]).await.unwrap();
+    assert!(spend.remaining() < 1.0);
+}
+
+#[tokio::test]
+async fn a_corrupt_spend_file_pauses_the_cloud_instead_of_resetting() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "{ this is not json").unwrap();
+    let spend = Arc::new(SpendTracker::with_file(5.0, file.clone()));
+    assert!(spend.is_corrupt());
+    assert_eq!(spend.remaining(), 0.0);
+
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&cloud).await;
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "m")),
+        url(&cloud),
+        "m".into(),
+        Arc::new(store),
+        spend,
+    );
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.unwrap().contains("spending record"));
+    // The bad file was not silently overwritten.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ this is not json");
+}
