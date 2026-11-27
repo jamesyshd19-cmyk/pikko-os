@@ -194,6 +194,11 @@ impl UndoStore for BtrfsSnapper {
     }
 
     async fn restore(&self, snap: &Snapshot) -> Result<(), UndoError> {
+        if !matches!(snap.kind, SnapshotKind::System) {
+            return Err(UndoError::Unavailable(
+                "That restore point isn't a system snapshot, so I can't use it here".into(),
+            ));
+        }
         let range = format!("{}..0", snap.id);
         run_command(&self.runner, &["snapper", "undochange", &range]).await?;
         Ok(())
@@ -506,6 +511,51 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// --------------------------------------------------------------- router
+
+fn is_system_action(action: &str) -> bool {
+    ["apps.", "system.", "packages."].iter().any(|p| action.starts_with(p))
+}
+
+/// Picks the undo method per action: system snapshots only for system-level
+/// changes, and file staging or remembered settings for everything else.
+pub struct RoutedUndo {
+    system: Box<dyn UndoStore>,
+    fallback: Box<dyn UndoStore>,
+}
+
+impl RoutedUndo {
+    pub fn new(system: Box<dyn UndoStore>, fallback: Box<dyn UndoStore>) -> Self {
+        RoutedUndo { system, fallback }
+    }
+}
+
+#[async_trait]
+impl UndoStore for RoutedUndo {
+    fn can_undo(&self, action: &str) -> bool {
+        if is_system_action(action) {
+            self.system.can_undo(action)
+        } else {
+            self.fallback.can_undo(action)
+        }
+    }
+
+    async fn before(&self, plan: &ActionPlan) -> Result<Snapshot, UndoError> {
+        if is_system_action(&plan.action) {
+            self.system.before(plan).await
+        } else {
+            self.fallback.before(plan).await
+        }
+    }
+
+    async fn restore(&self, snap: &Snapshot) -> Result<(), UndoError> {
+        match snap.kind {
+            SnapshotKind::System => self.system.restore(snap).await,
+            _ => self.fallback.restore(snap).await,
+        }
+    }
+}
+
 // ------------------------------------------------------------ detection
 
 fn on_path(program: &str) -> bool {
@@ -515,14 +565,20 @@ fn on_path(program: &str) -> bool {
 }
 
 /// Picks btrfs snapshots when the root filesystem is btrfs and snapper exists.
-pub fn detect_undo_store(staging: PathBuf) -> Box<dyn UndoStore> {
+pub fn detect_undo_store(staging: PathBuf, file_roots: Vec<PathBuf>) -> Box<dyn UndoStore> {
     let is_btrfs = SystemRunner
         .run(&["findmnt", "-no", "FSTYPE", "/"])
         .map(|s| s.trim() == "btrfs")
         .unwrap_or(false);
+    let fallback = FallbackUndo::new(staging)
+        .with_runner(Arc::new(SystemRunner))
+        .with_file_roots(file_roots);
     if is_btrfs && on_path("snapper") {
-        Box::new(BtrfsSnapper { runner: Arc::new(SystemRunner) })
+        Box::new(RoutedUndo::new(
+            Box::new(BtrfsSnapper { runner: Arc::new(SystemRunner) }),
+            Box::new(fallback),
+        ))
     } else {
-        Box::new(FallbackUndo::new(staging).with_runner(Arc::new(SystemRunner)))
+        Box::new(fallback)
     }
 }

@@ -198,3 +198,57 @@ async fn undoing_a_mute_really_unmutes_and_a_muted_start_stays_muted() {
     assert_eq!(calls[calls.len() - 2], vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.20"]);
     assert_eq!(calls.last().unwrap(), &vec!["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]);
 }
+
+fn routed(runner: &FakeRunner, tmp: &std::path::Path) -> RoutedUndo {
+    RoutedUndo::new(
+        Box::new(BtrfsSnapper { runner: Arc::new(runner.clone()) }),
+        Box::new(FallbackUndo::new(tmp.join("staging")).with_runner(Arc::new(runner.clone()))),
+    )
+}
+
+#[tokio::test]
+async fn files_and_settings_never_go_through_snapper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = FakeRunner::new("42");
+    let store = routed(&runner, tmp.path());
+    let f = tmp.path().join("a.iso");
+    fs::write(&f, b"a").unwrap();
+
+    let snap = store
+        .before(&plan("storage.delete", "Free up", vec![f.display().to_string()]))
+        .await
+        .unwrap();
+    assert!(matches!(snap.kind, SnapshotKind::Files { .. }));
+    assert!(!f.exists());
+    store.restore(&snap).await.unwrap();
+    assert_eq!(fs::read(&f).unwrap(), b"a");
+    assert!(runner.calls().iter().all(|c| c[0] != "snapper"), "{:?}", runner.calls());
+}
+
+#[tokio::test]
+async fn system_actions_use_snapper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runner = FakeRunner::new("42");
+    let store = routed(&runner, tmp.path());
+    assert!(store.can_undo("apps.install"));
+    assert!(store.can_undo("storage.delete"));
+    assert!(!store.can_undo("online.send"));
+    let snap = store.before(&plan("apps.install", "Install X", vec![])).await.unwrap();
+    store.restore(&snap).await.unwrap();
+    assert_eq!(runner.calls()[0][0], "snapper");
+    assert_eq!(runner.calls()[1], vec!["snapper", "undochange", "42..0"]);
+}
+
+#[tokio::test]
+async fn snapper_refuses_to_claim_it_restored_files() {
+    let runner = FakeRunner::new("42");
+    let snapper = BtrfsSnapper { runner: Arc::new(runner.clone()) };
+    let snap = Snapshot {
+        id: "x".into(),
+        label: "x".into(),
+        created: std::time::SystemTime::now(),
+        kind: SnapshotKind::Files { staged: vec![] },
+    };
+    assert!(snapper.restore(&snap).await.is_err());
+    assert!(runner.calls().is_empty());
+}

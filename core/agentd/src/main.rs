@@ -103,7 +103,10 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
     };
     let staging = data.join("staging");
     let registry = default_registry(Arc::new(SystemRunner), staging.clone());
-    let undo = detect_undo_store(staging);
+    let roots = std::env::var_os("HOME")
+        .map(|h| pikko_agent::tools::storage::cleanup_roots(Path::new(&h)))
+        .unwrap_or_default();
+    let undo = detect_undo_store(staging, roots);
     let chooser = ModelChooser::new(
         local,
         cloud_url,
