@@ -265,3 +265,35 @@ async fn empty_staging_says_plainly_that_it_cannot_be_undone() {
     // Nothing left to empty.
     assert!(tool.plan(&json!({})).await.is_err());
 }
+
+#[tokio::test]
+async fn empty_staging_lists_its_batches_and_ignores_newer_ones() {
+    let e = env();
+    write(&e.staging.join("batch1/0"), &[0u8; 2000]);
+    write(&e.staging.join("cleanup/batch2/0"), &[0u8; 4000]);
+    let tool = StorageEmptyStaging::new(e.staging.clone());
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 2);
+    let listing = plan.details.join("\n");
+    assert!(listing.contains("batch1") && listing.contains("2.0 KB"), "{listing}");
+    assert!(listing.contains("batch2") && listing.contains("4.0 KB"), "{listing}");
+
+    // Something is moved aside after the plan was shown.
+    write(&e.staging.join("batch3/0"), b"new");
+    tool.apply(&plan, &json!({})).await.unwrap();
+    assert!(!e.staging.join("batch1").exists());
+    assert!(!e.staging.join("cleanup/batch2").exists());
+    assert!(e.staging.join("batch3/0").exists(), "a batch staged after the plan must survive");
+}
+
+#[tokio::test]
+async fn empty_staging_refuses_paths_that_are_not_batches() {
+    let e = env();
+    write(&e.staging.join("batch1/0"), b"x");
+    write(&e.home.join("Documents/a.txt"), b"keep");
+    let tool = StorageEmptyStaging::new(e.staging.clone());
+    let mut plan = tool.plan(&json!({})).await.unwrap();
+    plan.details = vec![format!("{} (1 B)", e.home.join("Documents").display())];
+    assert!(matches!(tool.apply(&plan, &json!({})).await.unwrap(), Outcome::Refused { .. }));
+    assert!(e.home.join("Documents/a.txt").exists());
+}

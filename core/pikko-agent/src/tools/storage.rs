@@ -300,34 +300,57 @@ impl Tool for StorageEmptyStaging {
 
     async fn plan(&self, _args: &Value) -> Result<ActionPlan, ToolError> {
         let me = self.clone();
-        let (count, size) = tokio::task::spawn_blocking(move || {
-            let b = me.batches();
-            (b.len(), b.iter().map(|p| tree_size(p)).sum::<u64>())
+        let listing: Vec<(PathBuf, u64)> = tokio::task::spawn_blocking(move || {
+            me.batches().into_iter().map(|p| { let n = tree_size(&p); (p, n) }).collect()
         })
         .await
         .map_err(|_| ToolError::Failed("The scan was interrupted.".into()))?;
-        if count == 0 {
+        if listing.is_empty() {
             return Err(ToolError::Failed("There's nothing in the recoverable area.".into()));
         }
+        let total: u64 = listing.iter().map(|(_, n)| n).sum();
         Ok(ActionPlan {
             action: "storage.purge".into(),
             summary: format!(
                 "Permanently delete everything in the recoverable area ({}). This can't be undone.",
-                human_size(size)
+                human_size(total)
             ),
-            details: vec![],
+            // Exactly these batches, and only these, are deleted on approval.
+            details: listing
+                .iter()
+                .map(|(p, n)| format!("{} ({})", p.display(), human_size(*n)))
+                .collect(),
             needs_undo: false,
         })
     }
 
-    async fn apply(&self, _plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
+    async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         if !self.staging.is_absolute() || self.staging.components().count() < 3 {
             return Ok(Outcome::Refused { message: "I won't empty that folder.".into() });
         }
-        let me = self.clone();
+        let cleanup = self.staging.join("cleanup");
+        let mut chosen = Vec::new();
+        for line in &plan.details {
+            let path = PathBuf::from(line.rsplit_once(" (").map(|(p, _)| p).unwrap_or(line));
+            let parent = path.parent();
+            let is_batch = (parent == Some(self.staging.as_path()) || parent == Some(cleanup.as_path()))
+                && path != cleanup
+                && fs::symlink_metadata(&path).map(|m| m.is_dir()).unwrap_or(false);
+            if !is_batch && path.symlink_metadata().is_ok() {
+                return Ok(Outcome::Refused {
+                    message: "That isn't something I put in the recoverable area, so I won't delete it."
+                        .into(),
+                });
+            }
+            chosen.push(path);
+        }
         tokio::task::spawn_blocking(move || {
-            for b in me.batches() {
-                fs::remove_dir_all(&b).map_err(|e| ToolError::Failed(format!("I couldn't remove everything ({e})")))?;
+            for b in chosen {
+                if b.exists() {
+                    fs::remove_dir_all(&b).map_err(|e| {
+                        ToolError::Failed(format!("I couldn't remove everything ({e})"))
+                    })?;
+                }
             }
             Ok(Outcome::Done { message: "Emptied. That space is free now.".into() })
         })
