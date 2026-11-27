@@ -203,24 +203,6 @@ fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
     result
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn the_socket_is_born_private_even_with_a_wide_open_umask() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let before = unsafe { libc::umask(0) };
-        let listener = bind_private(&socket).unwrap();
-        let after = unsafe { libc::umask(before) };
-        assert_eq!(after, 0, "the old umask is put back");
-        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        drop(listener);
-    }
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     let args = Args::parse();
@@ -270,4 +252,22 @@ async fn main() -> std::process::ExitCode {
     }
     let _ = std::fs::remove_file(&socket);
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_socket_is_born_private_even_with_a_wide_open_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let before = unsafe { libc::umask(0) };
+        let listener = bind_private(&socket).unwrap();
+        let after = unsafe { libc::umask(before) };
+        assert_eq!(after, 0, "the old umask is put back");
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+    }
 }
