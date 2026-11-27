@@ -17,3 +17,4 @@ Wording rules for anything we publish:
 - No "world's first" claims.
 - Never promise "no malware". Say "no antivirus subscription".
 - Label numbers that are design targets as design targets.
+- The end card says "Coming soon" until there is a release.
