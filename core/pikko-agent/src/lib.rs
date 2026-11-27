@@ -1,5 +1,7 @@
 pub mod tier;
 pub mod tool;
+pub mod undo;
 
 pub use tier::{Policy, PolicyError, Tier};
 pub use tool::{ActionPlan, Outcome, Registry, Tool, ToolCall, ToolError};
+pub use undo::{Snapshot, SnapshotKind, UndoStore};
