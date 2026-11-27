@@ -25,7 +25,7 @@ impl Tool for CountingTool {
             action: self.action.into(),
             summary: format!("Run {}", self.name),
             details: vec![],
-            needs_undo: true,
+            needs_undo: self.action != "audio.volume",
         })
     }
     async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
@@ -243,4 +243,30 @@ async fn injected_instruction_never_auto_runs() {
     let result = f.exec.submit(call("audio.set_volume"), turn.tainted).await;
     assert!(matches!(result, Submit::NeedsApproval { .. }));
     assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+struct NeedsUndoTool(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Tool for NeedsUndoTool {
+    fn name(&self) -> &'static str { "audio.risky" }
+    fn action(&self) -> &'static str { "audio.volume" }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: "audio.volume".into(), summary: "Risky".into(), details: vec![], needs_undo: true })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        self.0.fetch_add(1, SeqCst);
+        Ok(Outcome::Done { message: "done".into() })
+    }
+}
+
+#[tokio::test]
+async fn a_plan_that_needs_undo_is_never_automatic() {
+    let applied = Arc::new(AtomicUsize::new(0));
+    let mut reg = Registry::new();
+    reg.register(Box::new(NeedsUndoTool(applied.clone())));
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(FakeUndo::new()));
+    assert!(matches!(exec.submit(call("audio.risky"), false).await, Submit::NeedsApproval { .. }));
+    assert_eq!(applied.load(SeqCst), 0);
 }

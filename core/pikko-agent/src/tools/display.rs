@@ -19,7 +19,7 @@ fn plan_for(percent: i64) -> ActionPlan {
         action: ACTION.into(),
         summary: format!("Set brightness to {percent}%"),
         details: vec![],
-        needs_undo: true,
+        needs_undo: false,
     }
 }
 

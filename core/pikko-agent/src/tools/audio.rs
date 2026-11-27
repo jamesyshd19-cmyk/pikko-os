@@ -17,7 +17,7 @@ pub fn register(reg: &mut Registry, runner: Arc<dyn CommandRunner>) {
 }
 
 fn plan_for(summary: String) -> ActionPlan {
-    ActionPlan { action: ACTION.into(), summary, details: vec![], needs_undo: true }
+    ActionPlan { action: ACTION.into(), summary, details: vec![], needs_undo: false }
 }
 
 fn volume_plan(percent: i64) -> ActionPlan {

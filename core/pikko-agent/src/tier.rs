@@ -43,24 +43,30 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("online.send", Tier::AsksFirst),
 ];
 
-fn lookup<'a, T>(action: &str, find: impl Fn(&str) -> Option<&'a T>) -> Option<&'a T> {
-    if let Some(v) = find(action) {
-        return Some(v);
+/// Exact names beat any pattern; longer `prefix.*` patterns beat shorter ones.
+fn specificity(pattern: &str) -> usize {
+    if pattern.ends_with(".*") { pattern.matches('.').count() } else { 100 }
+}
+
+fn matches(pattern: &str, action: &str) -> bool {
+    match pattern.strip_suffix(".*") {
+        Some(prefix) => action.starts_with(prefix) && action[prefix.len()..].starts_with('.'),
+        None => pattern == action,
     }
-    // Try "a.b.*" then "a.*" for "a.b.c".
-    let mut end = action.len();
-    while let Some(dot) = action[..end].rfind('.') {
-        let pattern = format!("{}.*", &action[..dot]);
-        if let Some(v) = find(&pattern) {
-            return Some(v);
-        }
-        end = dot;
-    }
-    None
 }
 
 fn default_tier(action: &str) -> Option<Tier> {
-    lookup(action, |k| DEFAULTS.iter().find(|(n, _)| *n == k).map(|(_, t)| t)).copied()
+    DEFAULTS
+        .iter()
+        .filter(|(p, _)| matches(p, action))
+        .max_by_key(|(p, _)| specificity(p))
+        .map(|(_, t)| *t)
+}
+
+/// Actions that change or remove things must never run without asking.
+fn must_ask(action: &str) -> bool {
+    ["storage.", "apps.", "online."].iter().any(|p| action.starts_with(p))
+        || action == "network.disconnect"
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,26 +90,53 @@ impl Policy {
         if default_tier(action) == Some(Tier::UserOnly) {
             return Tier::UserOnly;
         }
-        if let Some(t) = lookup(action, |k| self.overrides.get(k)) {
-            return *t;
-        }
-        default_tier(action).unwrap_or(Tier::AsksFirst)
+        // The most specific entry wins; at equal specificity the user's choice wins.
+        let from_defaults = DEFAULTS
+            .iter()
+            .filter(|(p, _)| matches(p, action))
+            .map(|(p, t)| ((specificity(p), 0u8), *t));
+        let from_user = self
+            .overrides
+            .iter()
+            .filter(|(p, _)| matches(p, action))
+            .map(|(p, t)| ((specificity(p), 1u8), *t));
+        let tier = from_defaults
+            .chain(from_user)
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, t)| t)
+            .unwrap_or(Tier::AsksFirst);
+        if tier == Tier::JustDoesIt && must_ask(action) { Tier::AsksFirst } else { tier }
     }
 
     pub fn set(&mut self, action: &str, tier: Tier) -> Result<(), PolicyError> {
         if tier == Tier::UserOnly || default_tier(action) == Some(Tier::UserOnly) {
             return Err(PolicyError::UserOnly(action.to_string()));
         }
+        let tier = if tier == Tier::JustDoesIt && must_ask(action) { Tier::AsksFirst } else { tier };
         self.overrides.insert(action.to_string(), tier);
         Ok(())
     }
 
+    /// Reads the user's file entry by entry. A bad entry is skipped (and
+    /// mentioned on stderr) and never costs the user their other settings.
     pub fn from_toml(text: &str) -> Result<Policy, PolicyError> {
-        let file: PolicyFile =
-            toml::from_str(text).map_err(|e| PolicyError::Parse(e.to_string()))?;
+        let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| PolicyError::Parse(e.to_string()))?;
         let mut policy = Policy::defaults();
-        for (action, tier) in file.tiers {
-            policy.set(&action, tier)?;
+        let Some(tiers) = doc.get("tiers").and_then(|t| t.as_table()) else {
+            return Ok(policy);
+        };
+        for (action, value) in tiers {
+            let tier = value
+                .as_str()
+                .and_then(|s| serde_json::from_value::<Tier>(serde_json::Value::String(s.to_string())).ok());
+            match tier {
+                Some(t) => {
+                    if policy.set(action, t).is_err() {
+                        eprintln!("Skipping the permission for {action}: it can't be changed.");
+                    }
+                }
+                None => eprintln!("Skipping the permission for {action}: I don't understand it."),
+            }
         }
         Ok(policy)
     }

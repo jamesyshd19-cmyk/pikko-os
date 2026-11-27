@@ -111,6 +111,10 @@ impl Executor {
             Ok(p) => p,
             Err(e) => return Submit::Refused(e.to_string()),
         };
+        // Whatever the policy says, a change that needs an undo path is never silent.
+        if tier == Tier::JustDoesIt && plan.needs_undo {
+            tier = Tier::AsksFirst;
+        }
         if tier == Tier::JustDoesIt {
             return match tool.apply(&plan, &call.args).await {
                 Ok(outcome) => {
