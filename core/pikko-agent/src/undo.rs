@@ -19,6 +19,9 @@ pub enum UndoError {
     Failed(String),
     #[error("{0}")]
     Unavailable(String),
+    /// Something was changed and could not be fully put back.
+    #[error("{0}")]
+    PartiallyChanged(String),
 }
 
 impl From<io::Error> for UndoError {
@@ -142,16 +145,23 @@ impl UndoStore for BtrfsSnapper {
 pub struct FallbackUndo {
     pub staging_dir: PathBuf,
     runner: Option<Arc<dyn CommandRunner>>,
+    file_roots: Option<Vec<PathBuf>>,
 }
 
 impl FallbackUndo {
     pub fn new(staging_dir: PathBuf) -> Self {
-        FallbackUndo { staging_dir, runner: None }
+        FallbackUndo { staging_dir, runner: None, file_roots: None }
     }
 
     /// Lets the store read and put back display and sound settings.
     pub fn with_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.runner = Some(runner);
+        self
+    }
+
+    /// Limits file staging to these (canonical) folders. Anything else is refused.
+    pub fn with_file_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.file_roots = Some(roots);
         self
     }
 
@@ -189,16 +199,11 @@ impl UndoStore for FallbackUndo {
         let kind = match plan.action.as_str() {
             "storage.delete" => {
                 let dir = self.staging_dir.join(&id);
-                let mut staged = Vec::new();
-                for (n, p) in plan.details.iter().enumerate() {
-                    let from = PathBuf::from(p);
-                    check_path(&from)?;
-                    let to = dir.join(n.to_string());
-                    move_path(&from, &to)?;
-                    staged.push((from, to));
-                    // Keep the manifest current so a crash can be recovered by hand.
-                    write_manifest(&dir, &staged)?;
-                }
+                let paths = plan.details.clone();
+                let roots = self.file_roots.clone();
+                let staged = tokio::task::spawn_blocking(move || stage_files(dir, paths, roots))
+                    .await
+                    .map_err(|_| UndoError::Failed("The file work was interrupted".into()))??;
                 SnapshotKind::Files { staged }
             }
             a if a.starts_with("display.") => {
@@ -229,16 +234,10 @@ impl UndoStore for FallbackUndo {
     async fn restore(&self, snap: &Snapshot) -> Result<(), UndoError> {
         match &snap.kind {
             SnapshotKind::Files { staged } => {
-                for (orig, staged_path) in staged.iter().rev() {
-                    if orig.exists() || orig.symlink_metadata().is_ok() {
-                        return Err(UndoError::Failed(format!(
-                            "Something new is already at {}, so I left your old copy in the safe folder",
-                            orig.display()
-                        )));
-                    }
-                    move_path(staged_path, orig)?;
-                }
-                Ok(())
+                let staged = staged.clone();
+                tokio::task::spawn_blocking(move || restore_files(&staged))
+                    .await
+                    .map_err(|_| UndoError::Failed("The file work was interrupted".into()))?
             }
             SnapshotKind::Setting { key, previous } => {
                 let runner = self.runner()?;
@@ -257,11 +256,135 @@ impl UndoStore for FallbackUndo {
     }
 }
 
-fn check_path(p: &Path) -> Result<(), UndoError> {
+/// `Ok(true)`: a regular file or folder to stage. `Ok(false)`: something
+/// special (pipe, socket, device) that is left alone. `Err`: not allowed.
+fn check_path(p: &Path, roots: Option<&[PathBuf]>) -> Result<bool, UndoError> {
     if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(UndoError::Failed("I won't touch a file path that looks unsafe".into()));
     }
-    Ok(())
+    let meta = fs::symlink_metadata(p)
+        .map_err(|_| UndoError::Failed(format!("I couldn't find {}", p.display())))?;
+    if meta.file_type().is_symlink() {
+        return Err(UndoError::Failed(format!("I won't move the link {}", p.display())));
+    }
+    if let Some(roots) = roots {
+        // The path must be its own canonical form, so no folder on the way is a link.
+        let canonical = p.canonicalize()?;
+        let inside = roots.iter().any(|r| canonical.starts_with(r) && canonical != *r);
+        if canonical != p || !inside {
+            return Err(UndoError::Failed(format!(
+                "I won't touch {} because it's outside the folders I clean",
+                p.display()
+            )));
+        }
+    }
+    Ok(meta.is_file() || meta.is_dir())
+}
+
+fn stage_files(
+    dir: PathBuf,
+    paths: Vec<String>,
+    roots: Option<Vec<PathBuf>>,
+) -> Result<Vec<(PathBuf, PathBuf)>, UndoError> {
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (n, raw) in paths.iter().enumerate() {
+        let from = PathBuf::from(raw);
+        let step = check_path(&from, roots.as_deref()).and_then(|regular| {
+            if !regular {
+                return Ok(None);
+            }
+            let to = dir.join(n.to_string());
+            move_path(&from, &to)?;
+            Ok(Some((from.clone(), to)))
+        });
+        match step {
+            Ok(Some(pair)) => {
+                staged.push(pair);
+                // Keep the manifest current so a crash can be recovered by hand.
+                write_manifest(&dir, &staged)?;
+            }
+            Ok(None) => {}
+            Err(cause) => return Err(roll_back(&dir, staged, cause)),
+        }
+    }
+    Ok(staged)
+}
+
+/// Puts already-staged items back after a failure, and says truthfully how it went.
+fn roll_back(dir: &Path, staged: Vec<(PathBuf, PathBuf)>, cause: UndoError) -> UndoError {
+    let mut stuck = Vec::new();
+    for (orig, st) in staged.iter().rev() {
+        if move_path(st, orig).is_err() {
+            stuck.push(orig.display().to_string());
+        }
+    }
+    let cause = cause.to_string();
+    let cause = cause.trim_end_matches('.');
+    if stuck.is_empty() {
+        UndoError::Failed(format!("{cause}, so nothing was changed"))
+    } else {
+        UndoError::PartiallyChanged(format!(
+            "{cause}. I also couldn't put these back where they were, but they're safe in {}: {}",
+            dir.display(),
+            stuck.join(", ")
+        ))
+    }
+}
+
+/// Puts staged items back. Safe to run again after a failure: items that are
+/// already back are skipped.
+fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
+    let mut failed = Vec::new();
+    for (orig, st) in staged {
+        let orig_there = orig.symlink_metadata().is_ok();
+        let st_there = st.symlink_metadata().is_ok();
+        match (orig_there, st_there) {
+            (true, false) => {}
+            (true, true) => {
+                if !same_tree(orig, st) {
+                    failed.push(format!(
+                        "{} (something new is already there, so I left your old copy in the safe folder)",
+                        orig.display()
+                    ));
+                }
+            }
+            (false, true) => {
+                if let Err(e) = move_path(st, orig) {
+                    failed.push(format!("{} ({e})", orig.display()));
+                }
+            }
+            (false, false) => {
+                failed.push(format!("{} (it's no longer in the safe folder)", orig.display()));
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(UndoError::Failed(format!(
+            "I couldn't put back {} of {} items: {}. The rest are back, and you can try again.",
+            failed.len(),
+            staged.len(),
+            failed.join("; ")
+        )))
+    }
+}
+
+fn same_tree(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else { return false };
+    if ma.is_file() && mb.is_file() {
+        return ma.len() == mb.len() && fs::read(a).ok() == fs::read(b).ok();
+    }
+    if ma.is_dir() && mb.is_dir() {
+        let names = |p: &Path| -> Option<Vec<std::ffi::OsString>> {
+            let mut v: Vec<_> = fs::read_dir(p).ok()?.flatten().map(|e| e.file_name()).collect();
+            v.sort();
+            Some(v)
+        };
+        let (Some(na), Some(nb)) = (names(a), names(b)) else { return false };
+        return na == nb && na.iter().all(|n| same_tree(&a.join(n), &b.join(n)));
+    }
+    false
 }
 
 fn write_manifest(dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
@@ -305,8 +428,10 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()))?;
         }
-    } else {
+    } else if meta.is_file() {
         fs::copy(from, to)?;
+    } else {
+        return Err(io::Error::other("it contains a special file I can't copy"));
     }
     Ok(())
 }

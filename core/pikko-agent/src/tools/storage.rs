@@ -40,6 +40,14 @@ fn tree_size(path: &Path) -> u64 {
     }
 }
 
+/// The only folders cleanup may touch, with links resolved.
+pub fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
+    [home.join("Downloads"), home.join(".cache"), home.join(".local/share/Trash/files")]
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect()
+}
+
 pub struct StorageCleanup {
     home: PathBuf,
     staging: PathBuf,
@@ -52,14 +60,7 @@ impl StorageCleanup {
 
     /// The only places this tool may touch, with symlinks resolved.
     fn roots(&self) -> Vec<PathBuf> {
-        [
-            self.home.join("Downloads"),
-            self.home.join(".cache"),
-            self.home.join(".local/share/Trash/files"),
-        ]
-        .iter()
-        .filter_map(|p| p.canonicalize().ok())
-        .collect()
+        cleanup_roots(&self.home)
     }
 
     fn staging_canonical(&self) -> Option<PathBuf> {
@@ -82,7 +83,8 @@ impl StorageCleanup {
                             let path = root.join(e.file_name());
                             let meta = fs::symlink_metadata(&path).ok()?;
                             // Links are never followed or moved.
-                            (!meta.file_type().is_symlink()).then_some((path, meta))
+                            (!meta.file_type().is_symlink() && (meta.is_file() || meta.is_dir()))
+                                .then_some((path, meta))
                         })
                         .collect()
                 })
@@ -132,6 +134,9 @@ impl StorageCleanup {
         };
         if meta.file_type().is_symlink() {
             return Err(());
+        }
+        if !(meta.is_file() || meta.is_dir()) {
+            return Ok(None); // pipes, sockets and devices are left alone
         }
         let canonical = path.canonicalize().map_err(|_| ())?;
         let inside = self.roots().iter().any(|r| canonical.starts_with(r) && canonical != *r);

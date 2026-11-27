@@ -79,3 +79,104 @@ async fn snapper_uses_fixed_argv() {
     snapper.restore(&snap).await.unwrap();
     assert_eq!(runner.calls()[1], vec!["snapper", "undochange", "42..0"]);
 }
+
+fn staged_pairs(snap: &Snapshot) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    match &snap.kind {
+        SnapshotKind::Files { staged } => staged.clone(),
+        other => panic!("unexpected kind {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn failure_midway_puts_everything_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.zip");
+    let c = tmp.path().join("c.zip");
+    fs::write(&a, b"a").unwrap();
+    fs::write(&c, b"c").unwrap();
+    let missing = tmp.path().join("gone.zip");
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let details = [&a, &missing, &c].iter().map(|p| p.display().to_string()).collect();
+    let err = store.before(&plan("storage.delete", "Free up space", details)).await.unwrap_err();
+    assert_eq!(fs::read(&a).unwrap(), b"a", "first item must be back where it was");
+    assert_eq!(fs::read(&c).unwrap(), b"c");
+    assert!(err.to_string().contains("nothing was changed"), "{err}");
+}
+
+#[tokio::test]
+async fn restore_is_idempotent_and_names_what_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.zip");
+    let b = tmp.path().join("b.zip");
+    fs::write(&a, b"a").unwrap();
+    fs::write(&b, b"b").unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let details = [&a, &b].iter().map(|p| p.display().to_string()).collect();
+    let snap = store.before(&plan("storage.delete", "x", details)).await.unwrap();
+    assert_eq!(staged_pairs(&snap).len(), 2);
+
+    // Something new now sits where b used to be.
+    fs::write(&b, b"new").unwrap();
+    let err = store.restore(&snap).await.unwrap_err().to_string();
+    assert!(err.contains("b.zip"), "{err}");
+    assert!(!err.contains("a.zip"), "{err}");
+    assert_eq!(fs::read(&a).unwrap(), b"a", "the other item is still put back");
+
+    // Clear the way and try again: item a is already back, b now comes back.
+    fs::remove_file(&b).unwrap();
+    store.restore(&snap).await.unwrap();
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+    // And once more, for good measure.
+    store.restore(&snap).await.unwrap();
+}
+
+#[tokio::test]
+async fn files_outside_the_allowed_roots_are_never_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("Downloads");
+    let outside = tmp.path().canonicalize().unwrap().join("Documents");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("report.pdf"), b"r").unwrap();
+    fs::write(root.join("ok.iso"), b"o").unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging")).with_file_roots(vec![root.clone()]);
+
+    let bad = outside.join("report.pdf").display().to_string();
+    assert!(store.before(&plan("storage.delete", "x", vec![bad])).await.is_err());
+    assert!(outside.join("report.pdf").exists());
+
+    // The root itself is not allowed either.
+    assert!(store.before(&plan("storage.delete", "x", vec![root.display().to_string()])).await.is_err());
+
+    let good = root.join("ok.iso").display().to_string();
+    assert!(store.before(&plan("storage.delete", "x", vec![good])).await.is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinked_parents_and_special_files_are_refused_or_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("Downloads");
+    let elsewhere = base.join("Elsewhere");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("secret.txt"), b"s").unwrap();
+    // Downloads/link -> Elsewhere, so Downloads/link/secret.txt is really outside.
+    std::os::unix::fs::symlink(&elsewhere, root.join("link")).unwrap();
+    let store = FallbackUndo::new(base.join("staging")).with_file_roots(vec![root.clone()]);
+    let via_link = root.join("link/secret.txt").display().to_string();
+    assert!(store.before(&plan("storage.delete", "x", vec![via_link])).await.is_err());
+    assert!(elsewhere.join("secret.txt").exists());
+
+    // A FIFO is skipped, not staged.
+    let fifo = root.join("pipe");
+    let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success());
+    let snap = store
+        .before(&plan("storage.delete", "x", vec![fifo.display().to_string()]))
+        .await
+        .unwrap();
+    assert!(staged_pairs(&snap).is_empty());
+    assert!(fifo.exists());
+}

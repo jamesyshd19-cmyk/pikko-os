@@ -71,8 +71,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
         let staging = base.join("staging");
         fake::seed_home(&home)?;
         let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
+        let fake_home = home.clone();
         let registry = registry_for_home(runner.clone(), staging.clone(), Some(home));
-        let undo = FallbackUndo::new(staging).with_runner(runner);
+        let undo = FallbackUndo::new(staging)
+            .with_runner(runner)
+            .with_file_roots(pikko_agent::tools::storage::cleanup_roots(&fake_home));
         let chooser = ModelChooser::new(
             Arc::new(OpenAiCompatClient::local("http://127.0.0.1:1/v1".into(), "none")),
             cloud_url,

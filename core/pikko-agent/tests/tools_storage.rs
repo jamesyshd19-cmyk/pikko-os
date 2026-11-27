@@ -188,3 +188,38 @@ fn human_size_formats() {
     assert_eq!(human_size(1_500), "1.5 KB");
     assert_eq!(human_size(2_000_000), "2.0 MB");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn special_files_are_never_planned_or_moved() {
+    let e = env();
+    write(&e.home.join(".local/share/Trash/files/junk.iso"), b"j");
+    let fifo = e.home.join(".local/share/Trash/files/pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 1);
+    // Even if a plan names it, apply leaves it alone.
+    let mut forced = plan.clone();
+    forced.details.push(fifo.display().to_string());
+    tool.apply(&forced, &json!({})).await.unwrap();
+    assert!(fifo.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_rejects_paths_reached_through_a_symlinked_folder() {
+    let e = env();
+    write(&e.home.join("Documents/keep.iso"), b"k");
+    fs::create_dir_all(e.home.join("Downloads")).unwrap();
+    std::os::unix::fs::symlink(e.home.join("Documents"), e.home.join("Downloads/docs")).unwrap();
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let plan = pikko_agent::ActionPlan {
+        action: "storage.delete".into(),
+        summary: "x".into(),
+        details: vec![format!("{}/Downloads/docs/keep.iso", e.home.display())],
+        needs_undo: true,
+    };
+    assert!(matches!(tool.apply(&plan, &json!({})).await.unwrap(), Outcome::Refused { .. }));
+    assert!(e.home.join("Documents/keep.iso").exists());
+}

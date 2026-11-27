@@ -158,7 +158,10 @@ impl Executor {
             .undo
             .before(&pending.plan)
             .await
-            .map_err(|e| ExecError::UndoUnavailable(e.to_string()))?;
+            .map_err(|e| match e {
+                crate::undo::UndoError::PartiallyChanged(m) => ExecError::Tool(m),
+                other => ExecError::UndoUnavailable(other.to_string()),
+            })?;
         match tool.apply(&pending.plan, &pending.call.args).await {
             Ok(outcome) => {
                 self.record(&pending.plan, Some(snapshot));
