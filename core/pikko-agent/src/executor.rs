@@ -223,6 +223,15 @@ impl Executor {
                 other => ExecError::UndoUnavailable(other.to_string()),
             })?;
         match tool.apply(&pending.plan, &pending.call.args).await {
+            Ok(Outcome::Refused { message }) => {
+                // The tool changed its mind: nothing happened, so undo the snapshot work.
+                match self.undo.restore(&snapshot).await {
+                    Ok(()) => Ok(Outcome::Refused { message }),
+                    Err(r) => Err(ExecError::Tool(format!(
+                        "{message} I also couldn't put things back the way they were: {r}"
+                    ))),
+                }
+            }
             Ok(outcome) => {
                 self.record(&pending.plan, Some(snapshot));
                 Ok(outcome)

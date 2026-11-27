@@ -359,3 +359,47 @@ async fn an_irreversible_action_asks_first_and_takes_no_snapshot() {
     assert_eq!(undo.before_count.load(SeqCst), 0);
     assert!(exec.history()[0].snapshot.is_none());
 }
+
+struct RefusingTool;
+
+#[async_trait]
+impl Tool for RefusingTool {
+    fn name(&self) -> &'static str { "storage.refuse" }
+    fn action(&self) -> &'static str { "storage.delete" }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: "storage.delete".into(), summary: "Refuse".into(), details: vec![], needs_undo: true })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        Ok(Outcome::Refused { message: "not allowed".into() })
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_after_a_snapshot_restores_it_and_is_not_recorded() {
+    let mut reg = Registry::new();
+    reg.register(Box::new(RefusingTool));
+    let undo = FakeUndo::new();
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo.clone()));
+    let id = match exec.submit(call("storage.refuse"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        _ => panic!(),
+    };
+    let out = exec.approve(id).await.unwrap();
+    assert!(matches!(out, Outcome::Refused { .. }));
+    assert_eq!(undo.restore_count.load(SeqCst), 1);
+    assert!(exec.history().is_empty(), "a refusal is not a change");
+
+    // And if even the restore fails, that is said out loud.
+    let mut reg = Registry::new();
+    reg.register(Box::new(RefusingTool));
+    let undo = FakeUndo::new();
+    undo.restore_fail.store(true, SeqCst);
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo));
+    let id = match exec.submit(call("storage.refuse"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        _ => panic!(),
+    };
+    let msg = exec.approve(id).await.unwrap_err().to_string();
+    assert!(msg.contains("couldn't put things back"), "{msg}");
+}
