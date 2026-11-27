@@ -135,7 +135,7 @@ mod damaged_settings_file {
 }
 
 mod safe_mode {
-    use pikko_agent::tier::{load_policy, save_policy, Policy, Tier};
+    use pikko_agent::tier::{load_policy, save_policy, Tier};
 
     #[test]
     fn an_unreadable_file_is_treated_as_damaged_not_missing() {
