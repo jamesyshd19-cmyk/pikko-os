@@ -89,3 +89,14 @@ async fn bad_arguments_give_a_plain_error() {
     let err = reg.get("display.set_brightness").unwrap().plan(&json!({})).await.unwrap_err();
     assert!(err.to_string().contains("how bright"));
 }
+
+#[tokio::test]
+async fn brightness_never_goes_below_five_percent() {
+    let (reg, runner) = setup("");
+    run(&reg, "display.set_brightness", json!({"percent": 0})).await;
+    assert_eq!(last(&runner), vec!["brightnessctl", "set", "5%"]);
+    let (reg, runner) = setup(BRIGHTNESS_50);
+    let (summary, _) = run(&reg, "display.adjust_brightness", json!({"delta": -100})).await;
+    assert_eq!(summary, "Set brightness to 5%");
+    assert_eq!(last(&runner), vec!["brightnessctl", "set", "5%"]);
+}

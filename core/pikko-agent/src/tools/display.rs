@@ -8,6 +8,8 @@ use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
 use crate::undo::{CommandRunner, percent_from_brightness};
 
 const ACTION: &str = "display.brightness";
+/// The screen must never be able to go black.
+const MIN_BRIGHTNESS: i64 = 5;
 
 pub fn register(reg: &mut Registry, runner: Arc<dyn CommandRunner>) {
     reg.register(Box::new(SetBrightness { runner: runner.clone() }));
@@ -53,7 +55,7 @@ impl Tool for SetBrightness {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let p = int_arg(args, "percent", "how bright you want the screen")?;
-        Ok(plan_for(p.clamp(0, 100)))
+        Ok(plan_for(p.clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         apply_percent(self.runner.as_ref(), plan).await
@@ -81,7 +83,7 @@ impl Tool for AdjustBrightness {
         let current: i64 = percent_from_brightness(&out)
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| ToolError::Failed("I couldn't read the current brightness.".into()))?;
-        Ok(plan_for((current + delta.clamp(-100, 100)).clamp(0, 100)))
+        Ok(plan_for((current + delta.clamp(-100, 100)).clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         apply_percent(self.runner.as_ref(), plan).await
