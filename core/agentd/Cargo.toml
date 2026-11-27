@@ -11,3 +11,6 @@ pikko-agent = { path = "../pikko-agent" }
 serde_json = "~1.0"
 tokio = { version = "~1.54", features = ["rt", "macros", "net", "io-util", "signal", "time"] }
 uuid = "~1.29"
+
+[dev-dependencies]
+tempfile = "~3.27"

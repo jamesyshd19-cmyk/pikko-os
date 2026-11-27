@@ -20,6 +20,7 @@ dependencies = [
  "clap",
  "pikko-agent",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]

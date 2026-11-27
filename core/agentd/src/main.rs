@@ -142,17 +142,26 @@ async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
 }
 
 fn bind(socket: &Path) -> std::io::Result<UnixListener> {
-    if let Some(dir) = socket.parent() {
+    if let Some(dir) = socket.parent().filter(|d| !d.as_os_str().is_empty()) {
+        // Only a folder this daemon creates is locked down; an existing one
+        // (like /tmp) is never touched.
+        let created = !dir.exists();
         std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        if created {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     if let Ok(meta) = std::fs::symlink_metadata(socket) {
         // Only clear out an old socket, never some other kind of file.
-        if meta.file_type().is_socket() {
-            std::fs::remove_file(socket)?;
-        } else {
+        if !meta.file_type().is_socket() {
             return Err(std::io::Error::other("something else is already at the socket path"));
         }
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return Err(std::io::Error::other(
+                "the assistant is already running, so I won't take over its socket",
+            ));
+        }
+        std::fs::remove_file(socket)?;
     }
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
@@ -166,13 +175,6 @@ async fn main() -> std::process::ExitCode {
         eprintln!("I couldn't find where to listen. Use --socket to tell me.");
         return std::process::ExitCode::from(1);
     };
-    let service = match build_service(&args, &socket) {
-        Ok(s) => Arc::new(s),
-        Err(e) => {
-            eprintln!("I couldn't get ready: {e}");
-            return std::process::ExitCode::from(1);
-        }
-    };
     let listener = match bind(&socket) {
         Ok(l) => l,
         Err(e) => {
@@ -181,6 +183,13 @@ async fn main() -> std::process::ExitCode {
         }
     };
 
+    let service = match build_service(&args, &socket) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("I couldn't get ready: {e}");
+            return std::process::ExitCode::from(1);
+        }
+    };
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     loop {
