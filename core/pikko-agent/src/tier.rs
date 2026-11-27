@@ -79,11 +79,14 @@ struct PolicyFile {
 #[derive(Debug, Clone)]
 pub struct Policy {
     overrides: BTreeMap<String, Tier>,
+    /// Set when the settings file was damaged and no good copy existed:
+    /// nothing runs without asking until the user saves settings again.
+    safe_mode: bool,
 }
 
 impl Policy {
     pub fn defaults() -> Policy {
-        Policy { overrides: BTreeMap::new() }
+        Policy { overrides: BTreeMap::new(), safe_mode: false }
     }
 
     pub fn tier_for(&self, action: &str) -> Tier {
@@ -106,7 +109,7 @@ impl Policy {
             .max_by_key(|(rank, _)| *rank)
             .map(|(_, t)| t)
             .unwrap_or(Tier::AsksFirst);
-        if tier == Tier::JustDoesIt && must_ask(action) { Tier::AsksFirst } else { tier }
+        if tier == Tier::JustDoesIt && (self.safe_mode || must_ask(action)) { Tier::AsksFirst } else { tier }
     }
 
     pub fn set(&mut self, action: &str, tier: Tier) -> Result<(), PolicyError> {
@@ -115,6 +118,7 @@ impl Policy {
         }
         let tier = if tier == Tier::JustDoesIt && must_ask(action) { Tier::AsksFirst } else { tier };
         self.overrides.insert(action.to_string(), tier);
+        self.safe_mode = false;
         Ok(())
     }
 
@@ -158,4 +162,61 @@ impl Policy {
         names.sort();
         names.into_iter().map(|n| { let t = self.tier_for(&n); (n, t) }).collect()
     }
+}
+
+/// Loads the user's permission settings. A file damaged by a crash or power cut
+/// never silently re-enables actions the user turned off: the last saved copy is
+/// used instead, and if there is none, everything asks first until settings are
+/// saved again. The returned notice is plain words for the user.
+pub fn load_policy(path: &std::path::Path) -> (Policy, Option<String>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return (Policy::defaults(), None),
+    };
+    if let Ok(p) = Policy::from_toml(&text) {
+        return (p, None);
+    }
+    let _ = std::fs::rename(path, sibling(path, "broken"));
+    if let Ok(p) = std::fs::read_to_string(sibling(path, "bak"))
+        .map_err(|_| ())
+        .and_then(|t| Policy::from_toml(&t).map_err(|_| ()))
+    {
+        return (p, Some("Your permission settings were damaged, so I restored your last saved settings.".into()));
+    }
+    let mut p = Policy::defaults();
+    p.safe_mode = true;
+    (p, Some("Your permission settings were damaged and no saved copy exists, so I'll ask before every change until you set them again.".into()))
+}
+
+/// Saves settings atomically (write a temporary file, flush, rename) and keeps
+/// the previous good file as a backup for [`load_policy`].
+pub fn save_policy(path: &std::path::Path, policy: &Policy) -> std::io::Result<()> {
+    save_policy_text(path, &policy.to_toml())
+}
+
+/// Same as [`save_policy`], for settings already rendered to TOML.
+pub fn save_policy_text(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if let Ok(old) = std::fs::read_to_string(path)
+        && Policy::from_toml(&old).is_ok()
+    {
+        std::fs::write(sibling(path, "bak"), old)?;
+    }
+    let tmp = sibling(path, "tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+fn sibling(path: &std::path::Path, ext: &str) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(ext);
+    path.with_file_name(name)
 }

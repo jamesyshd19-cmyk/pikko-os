@@ -107,13 +107,10 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     let config = base_dir("XDG_CONFIG_HOME", ".config");
     let data = base_dir("XDG_DATA_HOME", ".local/share");
     let policy_path = config.join("policy.toml");
-    let policy = match std::fs::read_to_string(&policy_path) {
-        Ok(text) => Policy::from_toml(&text).unwrap_or_else(|e| {
-            eprintln!("{e} Using the standard permissions instead.");
-            Policy::defaults()
-        }),
-        Err(_) => Policy::defaults(),
-    };
+    let (policy, notice) = pikko_agent::tier::load_policy(&policy_path);
+    if let Some(n) = notice {
+        eprintln!("{n}");
+    }
     let staging = data.join("staging");
     let registry = default_registry(Arc::new(SystemRunner), staging.clone());
     let roots = std::env::var_os("HOME")

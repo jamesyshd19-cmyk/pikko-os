@@ -79,3 +79,57 @@ fn unknown_tier_words_are_skipped_too() {
     assert_eq!(p.tier_for("audio.volume"), Tier::JustDoesIt);
     assert_eq!(p.tier_for("display.brightness"), Tier::Off);
 }
+
+mod damaged_settings_file {
+    use pikko_agent::tier::{load_policy, save_policy, Policy, Tier};
+
+    fn with_off_volume() -> Policy {
+        let mut p = Policy::defaults();
+        p.set("audio.volume", Tier::Off).unwrap();
+        p
+    }
+
+    #[test]
+    fn broken_file_falls_back_to_last_saved_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        save_policy(&path, &with_off_volume()).unwrap();
+        save_policy(&path, &with_off_volume()).unwrap(); // second save leaves a .bak of the first
+        std::fs::write(&path, "tiers = { \"audio.volume\" = ").unwrap(); // half-written by a power cut
+        let (p, notice) = load_policy(&path);
+        assert_eq!(p.tier_for("audio.volume"), Tier::Off, "the user's Off must survive");
+        assert!(notice.unwrap().contains("last saved"));
+    }
+
+    #[test]
+    fn broken_file_without_backup_asks_before_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, "not [valid toml").unwrap();
+        let (p, notice) = load_policy(&path);
+        assert_eq!(p.tier_for("audio.volume"), Tier::AsksFirst);
+        assert_eq!(p.tier_for("display.brightness"), Tier::AsksFirst);
+        assert!(notice.unwrap().contains("ask before"));
+        assert!(dir.path().join("policy.toml.broken").exists(), "the damaged file is kept for inspection");
+    }
+
+    #[test]
+    fn missing_file_uses_defaults_quietly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, notice) = load_policy(&dir.path().join("policy.toml"));
+        assert_eq!(p.tier_for("audio.volume"), Tier::JustDoesIt);
+        assert!(notice.is_none());
+    }
+
+    #[test]
+    fn save_is_atomic_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        save_policy(&path, &with_off_volume()).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty());
+        assert_eq!(load_policy(&path).0.tier_for("audio.volume"), Tier::Off);
+    }
+}

@@ -89,15 +89,12 @@ impl Service {
             ),
             Request::SetTier { action, tier } => match self.executor.set_tier(&action, tier) {
                 Ok(toml) => {
-                    if let Some(path) = &self.policy_path {
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        if std::fs::write(path, toml).is_err() {
-                            return Response::Error {
-                                message: "I changed that, but couldn't save it for next time.".into(),
-                            };
-                        }
+                    if let Some(path) = &self.policy_path
+                        && crate::tier::save_policy_text(path, &toml).is_err()
+                    {
+                        return Response::Error {
+                            message: "I changed that, but couldn't save it for next time.".into(),
+                        };
                     }
                     Response::Done { message: "Saved.".into() }
                 }
