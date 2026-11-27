@@ -189,7 +189,7 @@ The AI is an accessibility tool in its own right ("read this page to me", "click
 
 | Area | What users get | Phase |
 |---|---|---|
-| Displays | Multiple monitors, arrangement, scaling, night light, projector mode | 1 (basic), 3 |
+| Displays | Multiple monitors, arrangement, scaling, night light, projector mode (details in 7.6.1) | 1 (basic), 3 |
 | Wi-Fi and network | Wi-Fi, mobile hotspot, wired, VPN, proxy, data saver on metered connections | 1 |
 | Bluetooth | Pair earphones, speakers, keyboards, mice | 1 |
 | Sound | Output and input choice, per-app volume, mic test | 1 |
@@ -197,6 +197,23 @@ The AI is an accessibility tool in its own right ("read this page to me", "click
 | Power and battery | Battery saver, sleep timers, lid behaviour, battery health | 1 |
 | Phone | Send files and see notifications from an Android phone (KDE Connect protocol) | 3 |
 | Input | Touchpad gestures, mouse speed, keyboard shortcuts | 1 |
+
+#### 7.6.1 Multiple screens
+
+| Case | Behaviour |
+|---|---|
+| Plug in a monitor | Extends the desktop by default. The first time, a small card asks "Extend, mirror or use only the monitor?" and remembers the answer for that monitor. |
+| Arrangement | Drag the screens in Settings › Displays to match the desk, or ask: "my monitor is on the left". |
+| Main display | The main display holds the dock and the AI ask bar. Every screen gets its own menu bar. "Make the monitor my main display" switches it. |
+| Per-screen settings | Scale, resolution, refresh rate, wallpaper and night light are set per screen. Text stays the same physical size when a window moves between screens of different density. |
+| Moving windows | Drag across, use a keyboard shortcut, or ask: "move Sheets to the big screen". Windows remember which screen they belong to. |
+| Unplugging | Windows from the lost screen gather on the remaining one. A toast explains what moved, with Undo. When the monitor comes back, the windows return to where they were. |
+| Presenting | "Present on the big screen" shows slides full-screen there and presenter notes, the next slide and a timer on the laptop. Notifications are held while presenting. |
+| Mirroring | For projectors and TVs; resolution matches the smaller screen. |
+| Laptop lid closed | With a monitor connected and power in, the laptop keeps running on the monitor. |
+| Workspaces | Spaces are per screen by default, and can be set to switch together. |
+
+Under the hood: the Wayland compositor's output management (wlr-output-management) and kanshi-style saved profiles per monitor set. *Builder's call on the exact tools.*
 
 ### 7.7 Everyday system features
 
