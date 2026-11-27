@@ -37,6 +37,9 @@ fn secret_patterns() -> &'static Vec<(Regex, &'static str)> {
         let r = |s: &str| Regex::new(s).unwrap();
         vec![
             (r(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"), "[hidden]"),
+            (r(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"), "[hidden]"),
+            (r(r"\bxox[abpr]-[A-Za-z0-9-]{10,}"), "[hidden]"),
+            (r(r"\bAIza[0-9A-Za-z_-]{30,}"), "[hidden]"),
             (r(r"sk-[A-Za-z0-9_-]{16,}"), "[hidden]"),
             (r(r"gh[pousr]_[A-Za-z0-9]{20,}"), "[hidden]"),
             (r(r"github_pat_[A-Za-z0-9_]{20,}"), "[hidden]"),
@@ -45,6 +48,11 @@ fn secret_patterns() -> &'static Vec<(Regex, &'static str)> {
             (
                 r(r#"(?i)\b(password|passwd|pwd|secret|api[_-]?key|token)\s*[=:]\s*[^\s"']+"#),
                 "$1=[hidden]",
+            ),
+            // "my password is X", "pin is X", "passphrase: X"
+            (
+                r(r"(?i)\b(password|passwd|passcode|passphrase|pin)\s+(?:is|was)\s+\S+"),
+                "$1 is [hidden]",
             ),
         ]
     })
