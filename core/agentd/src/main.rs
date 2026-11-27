@@ -188,9 +188,37 @@ fn bind(socket: &Path) -> std::io::Result<UnixListener> {
         }
         std::fs::remove_file(socket)?;
     }
-    let listener = UnixListener::bind(socket)?;
+    let listener = bind_private(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+/// Binds with a umask that leaves no group or other access, so the socket is
+/// never even briefly wider than 0600.
+fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
+    // SAFETY: umask only changes this process's file creation mask.
+    let old = unsafe { libc::umask(0o177) };
+    let result = UnixListener::bind(socket);
+    unsafe { libc::umask(old) };
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_socket_is_born_private_even_with_a_wide_open_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let before = unsafe { libc::umask(0) };
+        let listener = bind_private(&socket).unwrap();
+        let after = unsafe { libc::umask(before) };
+        assert_eq!(after, 0, "the old umask is put back");
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
