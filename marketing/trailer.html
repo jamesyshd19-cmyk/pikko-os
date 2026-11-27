@@ -206,9 +206,9 @@ const It = words($('It'), 'You ask. It does.');
 const revealWords = (arr, t, a, gap, dur) => arr.forEach((s, i) => { const k = p(t, a + i * gap, a + i * gap + (dur || 420), eo5); css(s, { opacity: k, transform: 'translateY(' + (1 - k) * 34 + 'px)', filter: 'blur(' + (1 - k) * 10 + 'px)' }); });
 
 const slam = (el, t, a, b) => {
-  const on = t >= a && t < b; el.style.visibility = on ? 'visible' : 'hidden'; if (!on) return;
-  const k = p(t, a, a + 200, eo5), out = p(t, b - 90, b);
-  css(el, { opacity: 1 - out, transform: 'scale(' + (1.35 - 0.35 * k + 0.04 * p(t, a + 200, b, lin)) + ')', filter: 'blur(' + ((1 - k) * 14) + 'px)' });
+  const on = t >= a && t < b + 140; el.style.visibility = on ? 'inherit' : 'hidden'; if (!on) return;
+  const k = p(t, a, a + 300, eo5), out = p(t, b - 20, b + 140, eio);
+  css(el, { opacity: k * (1 - out), transform: 'scale(' + ((1.12 - 0.12 * k + 0.025 * p(t, a + 300, b, lin)) * (1 - 0.05 * out)) + ')', filter: 'blur(' + ((1 - k) * 10 + out * 8) + 'px)' });
 };
 const typeText = (el, s, t, a, cps) => { const n = clamp(Math.floor((t - a) / 1000 * cps), 0, s.length); el.textContent = s.slice(0, n); if (n < s.length || Math.floor(t / 420) % 2 === 0) { const c = document.createElement('span'); c.className = 'caret'; el.appendChild(c); } };
 const sweep = (el, t, a, b) => { const k = p(t, a, b, eio); css(el, { opacity: t > a && t < b ? 1 : 0, transform: 'translateX(' + (-600 + k * 2700) + 'px) skewX(-12deg)' }); };
@@ -221,12 +221,37 @@ const sweep = (el, t, a, b) => { const k = p(t, a, b, eio); css(el, { opacity: t
 })();
 
 const SCENES = [['A', 0, 2200], ['B', 2200, 3200], ['C', 3200, 6400], ['D', 6400, 9000], ['E', 9000, 11600], ['F', 11600, 13400], ['G', 13400, 15000], ['H', 15000, 17200], ['I', 17200, DUR]];
-const CUTS = [700, 1400, 2200, 3200, 6400, 9000, 11600, 13400, 15000, 15700, 16400, 17200];
+const TR = { 2200: ['dissolve', 380], 3200: ['dip', 600], 6400: ['zoom', 520], 9000: ['push', 480], 11600: ['dissolve', 440], 13400: ['dissolve', 440], 15000: ['zoom', 440], 17200: ['dissolve', 720] };
+function envelope(t, a, b) {
+  const ti = TR[a], to = TR[b];
+  const inS = ti ? a - ti[1] / 2 : a, outE = to ? b + to[1] / 2 : b;
+  if (t < inS || t >= outE) return null;
+  let o = 1, s = 1, x = 0, bl = 0;
+  if (ti && t < a + ti[1] / 2) {
+    const k = p(t, a - ti[1] / 2, a + ti[1] / 2, eio), ty = ti[0];
+    if (ty === 'dissolve') { o *= k; bl += (1 - k) * 10; s *= 1.035 - 0.035 * k; }
+    if (ty === 'dip') { o *= clamp(k * 2 - 1, 0, 1); }
+    if (ty === 'zoom') { o *= k; s *= 0.86 + 0.14 * k; bl += (1 - k) * 14; }
+    if (ty === 'push') { x += (1 - k) * 100; bl += (1 - k) * 6; }
+  }
+  if (to && t > b - to[1] / 2) {
+    const k = p(t, b - to[1] / 2, b + to[1] / 2, eio), ty = to[0];
+    if (ty === 'dissolve') { o *= 1 - k; bl += k * 10; s *= 1 + 0.035 * k; }
+    if (ty === 'dip') { o *= clamp(1 - k * 2, 0, 1); }
+    if (ty === 'zoom') { o *= 1 - k; s *= 1 + 0.4 * k; bl += k * 16; }
+    if (ty === 'push') { x -= k * 45; o *= 1 - 0.5 * k; bl += k * 6; }
+  }
+  return { o, s, x, bl };
+}
 
 function seek(t) {
-  SCENES.forEach(([id, a, b]) => { $(id).style.visibility = t >= a && t < b ? 'visible' : 'hidden'; });
+  SCENES.forEach(([id, a, b]) => {
+    const e = envelope(t, a, b), el = $(id);
+    if (!e) { el.style.visibility = 'hidden'; return; }
+    css(el, { visibility: 'visible', opacity: e.o, transform: 'translateX(' + e.x + '%) scale(' + e.s + ')', filter: e.bl > 0.05 ? 'blur(' + e.bl + 'px)' : 'none' });
+  });
 
-  if (t < 2200) {
+  if (t < 2600) {
     const sh = 1 - p(t, 0, 2200, lin) * .3;
     css($('Acam'), { transform: 'translate(' + Math.sin(t / 37) * 7 * sh + 'px,' + Math.cos(t / 29) * 5 * sh + 'px) scale(' + (1 + 0.08 * p(t, 0, 2200, lin)) + ') rotateZ(' + Math.sin(t / 90) * 0.6 + 'deg)' });
     [0, 1, 2].forEach((i) => {
@@ -238,7 +263,7 @@ function seek(t) {
   }
   slam($('Bw'), t, 2200, 3200);
 
-  if (t >= 3200 && t < 6400) {
+  if (t >= 2900 && t < 6700) {
     const k = p(t, 3200, 6400, eo);
     css($('Ccam'), { transform: 'scale(' + (1.22 - 0.22 * k) + ') translateY(' + (1 - k) * 40 + 'px)' });
     parallax($('Cwp'), k, 1.2);
@@ -250,7 +275,7 @@ function seek(t) {
     sweep($('Csw'), t, 5000, 5900);
   }
 
-  if (t >= 6400 && t < 9000) {
+  if (t >= 6100 && t < 9300) {
     const lt = t - 6400, k = p(lt, 700, 1700, eio);
     css($('Dcam'), { transform: 'scale(' + (2.0 - 1.0 * k) + ') rotateX(' + 14 * (1 - k) + 'deg) translateY(' + (1 - k) * -40 + 'px)' });
     parallax($('Dwp'), 1, 1);
@@ -261,28 +286,30 @@ function seek(t) {
     css($('Dw'), { opacity: w, transform: 'translateZ(' + (1 - w) * -500 + 'px) rotateX(' + (1 - w) * 18 + 'deg)' });
     [['Ds1', 1000], ['Ds2', 1130], ['Ds3', 1260]].forEach(([id, a]) => { const s = p(lt, a, a + 500, eo5); css($(id), { opacity: s, transform: 'translateZ(' + (1 - s) * 400 + 'px) rotateY(' + (1 - s) * -40 + 'deg)' }); });
     $('Dc').textContent = lt < 1700 ? '' : (lt < 2100 ? 'Just ask.' : 'It’s made.');
-    const ck = lt < 2100 ? p(lt, 1700, 1880, eo5) : p(lt, 2100, 2280, eo5);
-    css($('Dc'), { transform: 'scale(' + (1.3 - 0.3 * ck) + ')', filter: 'blur(' + (1 - ck) * 12 + 'px)', opacity: ck });
+    const ck = lt < 2100 ? p(lt, 1700, 1960, eo5) : p(lt, 2100, 2360, eo5);
+    const dOut = lt < 2100 ? 1 - p(lt, 1960, 2100, eio) : 1;
+    css($('Dc'), { transform: 'scale(' + (1.12 - 0.12 * ck) + ')', filter: 'blur(' + ((1 - ck) * 10 + (1 - dOut) * 8) + 'px)', opacity: ck * dOut });
   }
 
-  if (t >= 9000 && t < 11600) {
+  if (t >= 8700 && t < 11900) {
     const lt = t - 9000, wi = p(lt, 0, 260, eo5), dr = p(lt, 0, 2600, lin);
-    css($('Ecam'), { transform: 'translateX(' + (1 - wi) * 900 + 'px) scale(' + (1.12 - 0.08 * dr) + ') rotateY(' + (-7 + 4 * dr) + 'deg)', filter: 'blur(' + (1 - wi) * 22 + 'px)' });
+    css($('Ecam'), { transform: 'scale(' + (1.12 - 0.08 * dr) + ') rotateY(' + (-7 + 4 * dr) + 'deg)' });
     parallax($('Ewp'), 1, 1);
     typeText($('El1'), 'Wi-Fi drops: weak signal on 2.4 GHz.', t, 9250, 70);
     $('El2').textContent = lt < 950 ? '' : (lt < 1650 ? 'Switch to Home-5G?' : 'Fixed. Snapshot saved.');
-    css($('El2'), { opacity: p(lt, 950, 1150), color: lt < 1650 ? '#EAF0F5' : '#9FD3FF' });
+    css($('El2'), { opacity: lt < 1650 ? p(lt, 950, 1150) * (1 - p(lt, 1540, 1650)) : p(lt, 1650, 1820), color: lt < 1650 ? '#EAF0F5' : '#9FD3FF' });
     const press = lt > 1450 && lt < 1650 ? 0.9 : 1;
     css($('Eb'), { opacity: lt < 1650 ? p(lt, 1050, 1250) : 0, transform: 'scale(' + press + ')' });
     const rp = p(lt, 1500, 1800, eo);
     css($('Erp'), { opacity: (1 - rp) * (lt > 1500 ? 1 : 0), transform: 'scale(' + rp * 14 + ')' });
     css($('Eu'), { opacity: p(lt, 1750, 1950) });
     $('Ecap').textContent = lt < 250 ? '' : (lt < 1300 ? 'It fixes your computer.' : 'It asks first.');
-    const ck = lt < 1300 ? p(lt, 250, 430, eo5) : p(lt, 1300, 1480, eo5);
-    css($('Ecap'), { transform: 'scale(' + (1.3 - 0.3 * ck) + ')', filter: 'blur(' + (1 - ck) * 12 + 'px)', opacity: ck });
+    const ck = lt < 1300 ? p(lt, 250, 520, eo5) : p(lt, 1300, 1570, eo5);
+    const eOut = lt < 1300 ? 1 - p(lt, 1160, 1300, eio) : 1;
+    css($('Ecap'), { transform: 'scale(' + (1.12 - 0.12 * ck) + ')', filter: 'blur(' + ((1 - ck) * 10 + (1 - eOut) * 8) + 'px)', opacity: ck * eOut });
   }
 
-  if (t >= 11600 && t < 13400) {
+  if (t >= 11300 && t < 13700) {
     const lt = t - 11600, orb = p(lt, 0, 1800, lin);
     css($('Fcam'), { transform: 'rotateY(' + (14 - 22 * orb) + 'deg) rotateX(6deg) translateZ(' + orb * 120 + 'px)' });
     slam($('Fh'), t, 11600, 13400);
@@ -297,7 +324,7 @@ function seek(t) {
     });
   }
 
-  if (t >= 13400 && t < 15000) {
+  if (t >= 13100 && t < 15300) {
     const lt = t - 13400;
     css($('Gcam'), { transform: 'scale(' + (0.92 + 0.12 * p(lt, 0, 1600, lin)) + ')' });
     $('Gs').style.strokeDashoffset = 100 - 100 * p(lt, 0, 650, eio);
@@ -307,7 +334,7 @@ function seek(t) {
     sweep($('Gsw'), t, 13900, 14600);
   }
 
-  if (t >= 15000 && t < 17200) {
+  if (t >= 14700 && t < 17500) {
     const lt = t - 15000;
     css($('Hcam'), { transform: 'scale(' + (1 + 0.08 * p(lt, 0, 2200, lin)) + ')' });
     $('Hg').style.strokeDashoffset = 100 - 11.25 * p(lt, 100, 700, eo);
@@ -315,7 +342,7 @@ function seek(t) {
     $('Hn').textContent = lt < 700 ? 'about 0.9 GB of 8 GB at rest · design target' : (lt < 1400 ? 'Apache-2.0 · built in the open' : 'No subscriptions · No ads · Your data stays yours');
   }
 
-  if (t >= 17200) {
+  if (t >= 16900) {
     const lt = t - 17200, k = p(lt, 0, 3800, eo);
     css($('Icam'), { transform: 'scale(' + (1.1 - 0.1 * k) + ')' });
     parallax($('Iwp'), k, 0.6);
@@ -332,8 +359,7 @@ function seek(t) {
   if (t >= 17200) bar = 130 * p(t, 17200, 17900, eio);
   $('barT').style.height = $('barB').style.height = bar + 'px';
 
-  let fl = 0; CUTS.forEach((c) => { if (t >= c && t < c + 160) fl = Math.max(fl, (1 - (t - c) / 160) * 0.45); });
-  $('flash').style.opacity = fl;
+  $('flash').style.opacity = 0;
   const f = Math.floor(t / (1000 / 24));
   $('grain').style.backgroundPosition = ((f * 73) % 256) + 'px ' + ((f * 151) % 256) + 'px';
   $('black').style.opacity = p(t, 20300, 21000, lin);
