@@ -44,7 +44,7 @@ fn chooser(local: &MockServer, cloud: &MockServer, key: Option<&str>, cap: f64) 
 #[tokio::test]
 async fn parses_tool_calls() {
     let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
-        {"id":"c1","type":"function","function":{"name":"audio.set_volume","arguments":"{\"percent\":30}"}}]}}]});
+        {"id":"c1","type":"function","function":{"name":"audio__set_volume","arguments":"{\"percent\":30}"}}]}}]});
     let s = server_with(ResponseTemplate::new(200).set_body_json(body)).await;
     let c = OpenAiCompatClient::local(url(&s), "m");
     match c.chat(&msgs(), &[]).await.unwrap() {

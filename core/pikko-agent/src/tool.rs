@@ -59,6 +59,7 @@ impl Registry {
     }
 
     pub fn register(&mut self, tool: Box<dyn Tool>) {
+        assert!(!tool.name().contains("__"), "tool names must not contain \"__\": {}", tool.name());
         self.tools.push(tool);
     }
 
@@ -74,7 +75,7 @@ impl Registry {
                 json!({
                     "type": "function",
                     "function": {
-                        "name": t.name(),
+                        "name": wire_name(t.name()),
                         "description": t.description(),
                         "parameters": t.schema(),
                     }
@@ -82,4 +83,15 @@ impl Registry {
             })
             .collect()
     }
+}
+
+/// Tool name as sent to the model. OpenAI-compatible APIs (OpenRouter included)
+/// only accept `^[a-zA-Z0-9_-]{1,64}$`, so the dots in our names become `__`.
+pub fn wire_name(name: &str) -> String {
+    name.replace('.', "__")
+}
+
+/// Inverse of [`wire_name`]: the name a model sends back, mapped to our tool name.
+pub fn from_wire_name(name: &str) -> String {
+    name.replace("__", ".")
 }

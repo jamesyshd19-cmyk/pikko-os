@@ -214,7 +214,7 @@ fn parse_reply(v: &Value) -> Result<Reply, ModelError> {
                 Value::Null => json!({}),
                 other => other.clone(),
             };
-            out.push(ToolCall { tool: name.to_string(), args });
+            out.push(ToolCall { tool: crate::tool::from_wire_name(name), args });
         }
         return Ok(Reply::ToolCalls(out));
     }

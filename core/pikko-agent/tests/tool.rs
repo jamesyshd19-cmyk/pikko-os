@@ -37,5 +37,17 @@ fn unknown_tool_is_none() {
 fn schemas_are_openai_function_format() {
     let s = registry().schemas();
     assert_eq!(s[0]["type"], "function");
-    assert_eq!(s[0]["function"]["name"], "test.echo");
+    assert_eq!(s[0]["function"]["name"], "test__echo");
+}
+
+#[test]
+fn wire_names_fit_openai_function_name_rules() {
+    // OpenAI-compatible APIs (OpenRouter included) accept only ^[a-zA-Z0-9_-]{1,64}$.
+    let re = regex::Regex::new(r"^[a-zA-Z0-9_-]{1,64}$").unwrap();
+    for s in registry().schemas() {
+        let n = s["function"]["name"].as_str().unwrap();
+        assert!(re.is_match(n), "bad wire name {n}");
+    }
+    assert_eq!(pikko_agent::tool::wire_name("display.set_brightness"), "display__set_brightness");
+    assert_eq!(pikko_agent::tool::from_wire_name("display__set_brightness"), "display.set_brightness");
 }
