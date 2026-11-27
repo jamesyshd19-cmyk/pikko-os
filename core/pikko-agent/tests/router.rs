@@ -1,0 +1,40 @@
+use pikko_agent::ToolCall;
+use pikko_agent::router::{Route, route};
+use serde_json::json;
+
+fn direct(tool: &str, args: serde_json::Value) -> Route {
+    Route::Direct(ToolCall { tool: tool.into(), args })
+}
+
+#[test]
+fn brightness_up() {
+    assert_eq!(route("brightness up", false), direct("display.adjust_brightness", json!({"delta": 10})));
+}
+
+#[test]
+fn volume_down() {
+    assert_eq!(route("turn the volume down", false), direct("audio.adjust_volume", json!({"delta": -10})));
+}
+
+#[test]
+fn mute() {
+    assert_eq!(route("mute", false), direct("audio.mute", json!({"on": true})));
+    assert_eq!(route("Unmute", false), direct("audio.mute", json!({"on": false})));
+}
+
+#[test]
+fn set_brightness_percent() {
+    assert_eq!(route("set brightness to 40%", false), direct("display.set_brightness", json!({"percent": 40})));
+}
+
+#[test]
+fn making_things_go_to_cloud_unless_device_only() {
+    assert_eq!(route("make 3 slides about my bakery", false), Route::Cloud);
+    assert_eq!(route("make 3 slides about my bakery", true), Route::Local);
+}
+
+#[test]
+fn everything_else_is_local() {
+    assert_eq!(route("why is my laptop slow", false), Route::Local);
+    assert_eq!(route("why is the volume so low on this video", false), Route::Local);
+}
