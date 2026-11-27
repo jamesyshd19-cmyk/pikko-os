@@ -31,7 +31,7 @@ body{background:#000;color:var(--fg);font-family:var(--f-body);display:flex;flex
 .slam{position:absolute;left:0;right:0;text-align:center;font-family:var(--f-display);font-weight:800;letter-spacing:-.045em;line-height:1;text-wrap:balance}
 .glass{background:rgba(10,20,30,.66);backdrop-filter:blur(28px) saturate(140%);-webkit-backdrop-filter:blur(28px) saturate(140%);border:1px solid rgba(255,255,255,.14)}
 .pop{position:absolute;width:560px;background:#E9EDF1;color:#1B2530;border-radius:12px;box-shadow:0 40px 80px -20px rgba(0,0,0,.8);overflow:hidden;font-size:22px}
-.pop .pt{background:#C9D1D9;padding:11px 18px;font-size:17px;font-weight:600;display:flex;justify-content:space-between}
+.pop .pt{background:#C9D1D9;padding:11px 18px;font-size:19px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
 .pop .pb{padding:20px 20px 22px;display:flex;flex-direction:column;gap:14px}
 .pop .pbtns{display:flex;gap:10px;justify-content:flex-end}
 .pop .pbtns span{background:#2F6FB3;color:#fff;padding:8px 18px;border-radius:7px;font-size:17px}
@@ -63,8 +63,8 @@ body.capture #frame{width:1920px;height:1080px}
   <section class="scene" id="A" style="background:#0D141B">
     <div class="cam" id="Acam">
       <div class="pop" id="Ap0" style="left:170px;top:140px"><div class="pt"><span>Antivirus</span><span>×</span></div><div class="pb"><span>Protection expires in 3 days. Renew for ₹1,499/year.</span><div class="pbtns"><span>Renew</span></div></div></div>
-      <div class="pop" id="Ap1" style="left:1180px;top:200px"><div class="pt"><span>Updates</span><span>×</span></div><div class="pb"><span>Your computer will restart in 10 minutes.</span><div class="pbtns"><span>Restart now</span></div></div></div>
-      <div class="pop" id="Ap2" style="left:640px;top:640px"><div class="pt"><span>Office</span><span>×</span></div><div class="pb"><span>Your subscription has ended. Documents are read-only.</span><div class="pbtns"><span>Subscribe</span></div></div></div>
+      <div class="pop" id="Ap1" style="left:1180px;top:200px"><div class="pt"><span id="Apt1" style="display:inline-flex;align-items:center;gap:8px">Updates</span><span>×</span></div><div class="pb"><span>Your computer will restart in 10 minutes.</span><div class="pbtns"><span>Restart now</span></div></div></div>
+      <div class="pop" id="Ap2" style="left:640px;top:640px"><div class="pt"><span id="Apt2" style="display:inline-flex;align-items:center;gap:8px">Office</span><span>×</span></div><div class="pb"><span id="Apb2">Your subscription has ended. Documents are read-only.</span><div class="pbtns"><span>Subscribe</span></div></div></div>
     </div>
     <div class="slam" id="Aw0" style="top:450px;font-size:190px;color:#fff;text-shadow:0 10px 60px rgba(0,0,0,.7)">Renew.</div>
     <div class="slam" id="Aw1" style="top:450px;font-size:190px;color:#fff;text-shadow:0 10px 60px rgba(0,0,0,.7)">Restart.</div>
@@ -80,9 +80,9 @@ body.capture #frame{width:1920px;height:1080px}
       <div class="wp" id="Cwp"></div>
       <div style="position:absolute;inset:0;background:rgba(5,12,18,.28)"></div>
     </div>
-    <div id="Cm" style="position:absolute;left:0;right:0;top:300px;display:flex;justify-content:center;align-items:flex-start;gap:16px">
-      <span class="mark" id="Cmt" style="font-size:270px">pikko</span>
-      <svg id="Cst" width="78" height="78" viewBox="0 0 24 24" style="margin-top:34px" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z" fill="#FF8A66"/></svg>
+    <div id="Cm" style="position:absolute;left:0;right:0;top:250px;display:flex;justify-content:center;align-items:center;gap:34px">
+      <svg id="Cst" width="250" height="250" viewBox="0 0 100 100" style="flex:none;" aria-hidden="true"><defs><mask id="mC"><rect width="100" height="100" fill="#fff"/><circle cx="56" cy="40" r="14" fill="#000"/></mask></defs><g mask="url(#mC)"><polygon points="24,40 41,40 41,76 24,95" fill="#FF8A66"/><circle cx="56" cy="40" r="32" fill="#FF8A66"/></g><path d="M56 30.5l2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5 7-2.5z" fill="#FFE2BE"/></svg>
+      <span class="mark" id="Cmt" style="font-size:250px;margin-top:-70px">pikko</span>
     </div>
     <div class="sweep" id="Csw" style="left:0"></div>
     <div class="slam" id="Ct" style="top:650px;font-size:66px;font-weight:700"></div>
@@ -91,7 +91,7 @@ body.capture #frame{width:1920px;height:1080px}
   <section class="scene" id="D">
     <div class="cam" id="Dcam" style="transform-origin:50% 88%">
       <div class="wp" id="Dwp"></div>
-      <div class="menubar glass"><span style="display:flex;align-items:center;gap:10px"><span style="width:26px;height:26px;border-radius:8px;background:var(--coral)"></span><b style="font-family:var(--f-display)">Pikko</b></span><span style="font-family:var(--f-mono)">Fri 27 Nov  10:42</span><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sky);margin-right:8px"></span>AI on device · 82%</span></div>
+      <div class="menubar glass"><span style="display:flex;align-items:center;gap:10px"><svg width="26" height="26" viewBox="0 0 100 100" aria-hidden="true"><polygon points="24,40 41,40 41,76 24,95" fill="#FF8A66"/><circle cx="56" cy="40" r="32" fill="#FF8A66"/><circle cx="56" cy="40" r="13" fill="#0E1B26"/></svg><b style="font-family:var(--f-display)">Pikko</b></span><span style="font-family:var(--f-mono)">Fri 27 Nov  10:42</span><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sky);margin-right:8px"></span>AI on device · 82%</span></div>
       <div class="win glass" id="Dw" style="left:360px;top:196px;width:1200px;height:640px;transform-style:preserve-3d">
         <div class="tbar">Bakery slides <span class="tag cloud">made in 6 s</span></div>
         <div style="position:relative;height:582px;transform-style:preserve-3d">
@@ -100,7 +100,7 @@ body.capture #frame{width:1920px;height:1080px}
           <div class="slide" id="Ds3" style="left:30px;top:369px;width:1140px;height:170px;background:#24505F;color:#fff;flex-direction:row;align-items:center"><span style="font-family:var(--f-display);font-weight:700;font-size:42px">Visit us</span><span style="font-size:22px">Open 7 am to 7 pm · Order ahead</span></div>
         </div>
       </div>
-      <div class="dock glass"><div class="ask" id="Dask"><span class="spark"><svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.3L20 10.5l-5.8 2.2L12 18l-2.2-5.3L4 10.5l5.8-2.2z" fill="none" stroke="#1A0E09" stroke-width="2"/></svg></span><span id="Dt"></span></div><span class="tile" style="background:#3559A8"></span><span class="tile" style="background:#2F6F86"></span><span class="tile" style="background:#4A6FC9"></span><span class="tile" style="background:#C79A55"></span></div>
+      <div class="dock glass"><div class="ask" id="Dask"><span class="spark"><svg width="38" height="38" viewBox="0 0 100 100" aria-hidden="true"><polygon points="24,40 41,40 41,76 24,95" fill="#0B1520"/><circle cx="56" cy="40" r="32" fill="#0B1520"/><circle cx="56" cy="40" r="13" fill="#FF8A66"/></svg></span><span id="Dt"></span></div><span class="tile" style="background:#3559A8"></span><span class="tile" style="background:#2F6F86"></span><span class="tile" style="background:#4A6FC9"></span><span class="tile" style="background:#C79A55"></span></div>
     </div>
     <div class="slam" id="Dc" style="top:64px;font-size:88px;text-shadow:0 8px 50px rgba(0,0,0,.6)"></div>
   </section>
@@ -158,9 +158,9 @@ body.capture #frame{width:1920px;height:1080px}
       <div class="wp" id="Iwp"></div>
       <div style="position:absolute;inset:0;background:rgba(5,12,18,.4)"></div>
     </div>
-    <div id="Im" style="position:absolute;left:0;right:0;top:270px;display:flex;justify-content:center;align-items:flex-start;gap:16px">
-      <span class="mark" style="font-size:250px">pikko</span>
-      <svg width="70" height="70" viewBox="0 0 24 24" style="margin-top:30px" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z" fill="#FF8A66"/></svg>
+    <div id="Im" style="position:absolute;left:0;right:0;top:230px;display:flex;justify-content:center;align-items:center;gap:30px">
+      <svg  width="220" height="220" viewBox="0 0 100 100" style="flex:none;" aria-hidden="true"><defs><mask id="mI"><rect width="100" height="100" fill="#fff"/><circle cx="56" cy="40" r="14" fill="#000"/></mask></defs><g mask="url(#mI)"><polygon points="24,40 41,40 41,76 24,95" fill="#FF8A66"/><circle cx="56" cy="40" r="32" fill="#FF8A66"/></g><path d="M56 30.5l2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5 7-2.5z" fill="#FFE2BE"/></svg>
+      <span class="mark" style="font-size:220px;margin-top:-60px">pikko</span>
     </div>
     <div class="sweep" id="Isw"></div>
     <div class="slam" id="It" style="top:580px;font-size:76px;font-weight:700"></div>
@@ -270,7 +270,7 @@ function seek(t) {
     const m = p(t, 3500, 4700, eo5);
     css($('Cm'), { opacity: m, transform: 'scale(' + (1.12 - 0.12 * m) + ')', filter: 'blur(' + (1 - m) * 26 + 'px)' });
     $('Cmt').style.letterSpacing = (0.06 * (1 - m) - 0.05) + 'em';
-    css($('Cst'), { transform: 'rotate(' + (1 - m) * -120 + 'deg) scale(' + (0.4 + 0.6 * m) + ')' });
+    css($('Cst'), { transform: 'scale(' + (0.7 + 0.3 * m) + ') translateY(' + (1 - m) * 20 + 'px)' });
     revealWords(Ct, t, 4700, 95);
     sweep($('Csw'), t, 5000, 5900);
   }
@@ -370,7 +370,7 @@ window.seek = seek;
 function fit() { $('stage').style.transform = 'scale(' + ($('frame').clientWidth / 1920) + ')'; }
 window.addEventListener('resize', fit); fit();
 
-if (location.hash === '#capture') {
+if (location.hash.indexOf('#capture') === 0) {
   document.body.classList.add('capture'); fit(); seek(0);
 } else {
   let start = performance.now();

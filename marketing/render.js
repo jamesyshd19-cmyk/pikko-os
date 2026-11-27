@@ -11,7 +11,7 @@ const fs = require('fs'); const path = require('path');
   const browser = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--hide-scrollbars', '--force-color-profile=srgb'] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
-  await page.goto('file://' + wrapped + '#capture', { waitUntil: 'networkidle0' });
+  await page.goto('file://' + wrapped + (process.env.HASH || '#capture'), { waitUntil: 'networkidle0' });
   await page.evaluate(() => document.fonts.ready);
   const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps * sub), '-i', '-', ...(sub > 1 ? ['-vf', `tmix=frames=${sub},fps=${fps}`] : []), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] });
   const cdp = await page.createCDPSession();
