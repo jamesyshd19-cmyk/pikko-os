@@ -1,3 +1,5 @@
+<p><img src="brand/png/pikko-lockup-on-light.png" alt="Pikko" width="320"></p>
+
 # Pikko OS
 
 **A free, open-source, Linux-based desktop where you ask and the computer does it.**
