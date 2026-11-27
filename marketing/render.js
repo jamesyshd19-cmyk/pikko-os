@@ -14,7 +14,7 @@ const fs = require('fs'); const path = require('path');
   await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
   await page.goto('file://' + wrapped + (process.env.HASH || '#capture'), { waitUntil: 'networkidle0' });
   await page.evaluate(() => document.fonts.ready);
-  const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps * sub), '-i', '-', '-vf', [sub > 1 ? `tmix=frames=${Math.max(1, sub / 2)},fps=${fps}` : null, 'scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709', 'format=yuv420p'].filter(Boolean).join(','), '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(fps * sub), '-i', '-', '-vf', [sub > 1 ? `tmix=frames=${Math.max(1, sub / 2)},fps=${fps}` : null, 'scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709', 'format=yuv420p'].filter(Boolean).join(','), '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] });
   const cdp = await page.createCDPSession();
   const n = Math.round(dur / 1000 * fps * sub);
   for (let i = 0; i < n; i++) {
