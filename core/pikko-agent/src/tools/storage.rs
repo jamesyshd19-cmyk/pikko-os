@@ -1,0 +1,201 @@
+//! Free up disk space. Nothing is ever deleted: items are moved into a
+//! staging area where they can be put back.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::tool::{ActionPlan, Outcome, Tool, ToolError};
+use crate::undo::move_path;
+
+const INSTALLER_EXTENSIONS: &[&str] = &["deb", "appimage", "exe", "msi", "dmg", "iso"];
+const MIN_AGE: Duration = Duration::from_secs(30 * 86_400);
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+fn tree_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    if meta.is_dir() {
+        fs::read_dir(path)
+            .map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
+            .unwrap_or(0)
+    } else {
+        meta.len()
+    }
+}
+
+pub struct StorageCleanup {
+    home: PathBuf,
+    staging: PathBuf,
+}
+
+impl StorageCleanup {
+    pub fn new(home: PathBuf, staging: PathBuf) -> Self {
+        StorageCleanup { home, staging }
+    }
+
+    /// The only places this tool may touch, with symlinks resolved.
+    fn roots(&self) -> Vec<PathBuf> {
+        [
+            self.home.join("Downloads"),
+            self.home.join(".cache"),
+            self.home.join(".local/share/Trash/files"),
+        ]
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect()
+    }
+
+    fn staging_canonical(&self) -> Option<PathBuf> {
+        self.staging.canonicalize().ok()
+    }
+
+    fn candidates(&self) -> Vec<PathBuf> {
+        let downloads = self.home.join("Downloads").canonicalize().ok();
+        let cache = self.home.join(".cache").canonicalize().ok();
+        let trash = self.home.join(".local/share/Trash/files").canonicalize().ok();
+        let staging = self.staging_canonical();
+        let mut out = Vec::new();
+
+        let entries = |root: &Option<PathBuf>| -> Vec<(PathBuf, fs::Metadata)> {
+            let Some(root) = root else { return vec![] };
+            fs::read_dir(root)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            let path = root.join(e.file_name());
+                            let meta = fs::symlink_metadata(&path).ok()?;
+                            // Links are never followed or moved.
+                            (!meta.file_type().is_symlink()).then_some((path, meta))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        for (path, meta) in entries(&downloads) {
+            let is_installer = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| INSTALLER_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+                .unwrap_or(false);
+            let old_enough = meta
+                .modified()
+                .ok()
+                .and_then(|m| SystemTime::now().duration_since(m).ok())
+                .map(|age| age >= MIN_AGE)
+                .unwrap_or(false);
+            if meta.is_file() && is_installer && old_enough {
+                out.push(path);
+            }
+        }
+        for (path, meta) in entries(&cache) {
+            if meta.is_dir() {
+                out.push(path);
+            }
+        }
+        for (path, _) in entries(&trash) {
+            out.push(path);
+        }
+        out.retain(|p| match &staging {
+            Some(s) => !p.starts_with(s) && !s.starts_with(p),
+            None => true,
+        });
+        out.sort();
+        out
+    }
+
+    /// Checks a path from a plan. `Ok(None)` means it is already gone.
+    fn check(&self, raw: &str) -> Result<Option<PathBuf>, ()> {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(());
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return Ok(None);
+        };
+        if meta.file_type().is_symlink() {
+            return Err(());
+        }
+        let canonical = path.canonicalize().map_err(|_| ())?;
+        let inside = self.roots().iter().any(|r| canonical.starts_with(r) && canonical != *r);
+        if inside { Ok(Some(canonical)) } else { Err(()) }
+    }
+}
+
+#[async_trait]
+impl Tool for StorageCleanup {
+    fn name(&self) -> &'static str { "storage.cleanup" }
+    fn action(&self) -> &'static str { "storage.delete" }
+    fn description(&self) -> &'static str {
+        "Free up disk space by moving old installers, app caches and Bin contents to a safe folder."
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{}})
+    }
+
+    async fn plan(&self, _args: &Value) -> Result<ActionPlan, ToolError> {
+        let items = self.candidates();
+        if items.is_empty() {
+            return Err(ToolError::Failed(
+                "There's nothing to clean up right now.".into(),
+            ));
+        }
+        let total: u64 = items.iter().map(|p| tree_size(p)).sum();
+        let n = items.len();
+        Ok(ActionPlan {
+            action: "storage.delete".into(),
+            summary: format!(
+                "Free up {} ({n} {})",
+                human_size(total),
+                if n == 1 { "item" } else { "items" }
+            ),
+            details: items.iter().map(|p| p.display().to_string()).collect(),
+            needs_undo: true,
+        })
+    }
+
+    async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
+        // Check everything before moving anything.
+        let mut paths = Vec::new();
+        for raw in &plan.details {
+            match self.check(raw) {
+                Ok(Some(p)) => paths.push(p),
+                Ok(None) => {} // already moved aside by the undo store
+                Err(()) => {
+                    return Ok(Outcome::Refused {
+                        message: "I won't touch files outside Downloads, the app cache and the Bin."
+                            .into(),
+                    });
+                }
+            }
+        }
+        let batch = self.staging.join("cleanup").join(Uuid::new_v4().simple().to_string());
+        for (n, p) in paths.iter().enumerate() {
+            move_path(p, &batch.join(n.to_string()))
+                .map_err(|e| ToolError::Failed(e.to_string()))?;
+        }
+        Ok(Outcome::Done {
+            message: format!(
+                "Cleared {} items. They're kept safe, and Undo puts them back.",
+                plan.details.len()
+            ),
+        })
+    }
+}

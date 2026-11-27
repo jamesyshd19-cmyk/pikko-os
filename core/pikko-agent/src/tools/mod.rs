@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod display;
+pub mod storage;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,9 +20,11 @@ pub(crate) fn int_arg(args: &Value, key: &str, what: &str) -> Result<i64, ToolEr
 }
 
 pub fn default_registry(runner: Arc<dyn CommandRunner>, staging: PathBuf) -> Registry {
-    let _ = &staging;
     let mut reg = Registry::new();
     display::register(&mut reg, runner.clone());
     audio::register(&mut reg, runner);
+    if let Some(home) = std::env::var_os("HOME") {
+        reg.register(Box::new(storage::StorageCleanup::new(PathBuf::from(home), staging)));
+    }
     reg
 }
