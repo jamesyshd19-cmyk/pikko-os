@@ -45,7 +45,7 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
 | Base | AI layer on **Ubuntu LTS**, later shipped as its own branded distro | OS from scratch: years of work for no user benefit |
 | App model | **Generated apps** (made by the AI on request) + **built-in apps** + **pinned web apps** + **Flatpak** for the rest | Web-apps only: blocks real desktop software. Classic app stores only: nothing new for users |
 | Office | **AI-generated documents** with reliable export to .docx/.xlsx/.pptx/.pdf; OnlyOffice bundled for heavy editing | LibreOffice as default: dated look. Building an office suite: too big |
-| Where the AI runs | **Hybrid**: small local model for system control and quick answers (free, offline, private); cloud model for making things | Cloud only: costs money per request and needs internet. Local only: too weak on most laptops |
+| Where the AI runs | **Hybrid**: small local model for system control and quick answers (free, offline, private); cloud model for making things, through the user's own **OpenRouter** key | Cloud only: costs money per request and needs internet. Local only: too weak on most laptops |
 | Interface | OS-style desktop with the **AI in the dock** (see the interface prototype) | Dashboard or web-page layout: founder rejected it as "not like an OS" |
 | License | **Apache-2.0** | GPL-3.0: keeps forks open but discourages company contributors |
 | Migration | **Ubuntu: install on top. Windows: migration assistant + installer** (section 8) | Fresh install only: too much friction for switchers |
@@ -62,9 +62,9 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
                  │  router · planner │                         │  generated apps     │
                  │  permission tiers │                         │  (sandboxed web)    │
                  └──┬─────────┬──────┘                         └─────────────────────┘
-        local model │         │ cloud model (opt-in, paid for heavy use)
+        local model │         │ cloud model (opt-in, user's own key)
                  ┌──▼──┐   ┌──▼──────────┐
-                 │ LLM │   │ Claude API  │
+                 │ LLM │   │ OpenRouter  │
                  └─────┘   └─────────────┘
                            │ typed tool calls only
             ┌──────────────▼──────────────────────────────────────────────────────────────┐
@@ -95,7 +95,15 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
 
 ### 5.3 Models
 - **Local:** a small open model (roughly 3B to 8B parameters, quantised) through llama.cpp or Ollama. It must work on an 8 GB RAM laptop without a GPU. *Model choice is the builder's call; benchmark tool-calling accuracy.*
-- **Cloud:** Claude through the Anthropic API for documents, slides and app generation. The menu bar always shows when a request goes to the cloud. A "This device only" switch disables cloud entirely.
+- **Cloud: bring your own key through OpenRouter** (founder's decision). OpenRouter is one gateway to many models (Claude, GPT, Gemini, Llama and others) behind one OpenAI-compatible API, so users pay their own usage and can pick any model.
+  - Settings › AI & privacy › Cloud AI:
+    - paste the OpenRouter key;
+    - pick a model for each job (documents, slides, apps), with sensible defaults (a strong model for making apps, a cheaper one for short rewrites);
+    - set a monthly spending cap, and see this month's spend.
+  - The key is stored in the system keyring and is only ever read by agentd, never by apps or generated code.
+  - The OpenRouter endpoint and model list are configuration, so other OpenAI-compatible gateways (or a self-hosted one) work the same way.
+  - Without a key, everything local still works, and making things falls back to the local model.
+  - The menu bar always shows when a request goes to the cloud. A "This device only" switch disables cloud entirely.
 - **What the cloud may see:** *my call.* Only what the request is about: the user's words plus the specific files or text they point at. It never sees the whole disk, screenshots without asking, passwords or system logs. The first cloud request for a given file asks permission ("Send *budget.xlsx* to the cloud to make the chart?") and offers "always for this folder".
 - **Without cloud:** system control, quick answers, Notes, Files and every built-in app work fully offline. Making documents and apps without cloud is best-effort: simple templates filled by the local model.
 - **Voice:** *my call.* On-device speech recognition with whisper.cpp (small model). English first, then Tamil and Hindi.
@@ -111,7 +119,7 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
   Animations, macros and tracked changes are out of scope for v1. A test suite of 30 real-world sample files is checked in both suites before each release.
 
 ### 5.5 Built-in apps
-Files, Browser, Docs, Sheets, Slides, Photos, Music, Calculator, Notes, Camera, Messages and Settings. Proposal: wrap proven open-source apps where they exist (Firefox or Chromium, OnlyOffice) and build the simple ones in the shell's web stack.
+Files, Browser, Docs, Sheets, Slides, Photos, Music, Calculator, Notes, Camera, Messages, Terminal and Settings. Proposal: wrap proven open-source apps where they exist (Firefox or Chromium, OnlyOffice) and build the simple ones in the shell's web stack.
 
 ### 5.6 Platform target
 Ubuntu 26.04 LTS on x86_64 first, arm64 later. **Minimum 8 GB RAM** (founder's decision); no GPU required.
@@ -284,8 +292,33 @@ A launcher that opens from anywhere with Super+Space. It matches the feature set
 
 ### 7.9 For power users
 - The terminal, the full Ubuntu package system and normal Linux tools stay available. Nothing is hidden or locked.
+- The built-in Terminal (7.9.1) is good enough that nobody needs to install another terminal app.
 - A "Show me how" switch makes the AI show the command or setting it used, so people can learn.
 - Developer mode: SSH, containers and development tools installable with one ask.
+
+#### 7.9.1 Terminal
+A first-class, built-in terminal: light, fast and complete, so power users never need to install a different one.
+
+| Area | What it does | Phase |
+|---|---|---|
+| Core | Fast native rendering, true colour, ligatures, full Unicode (Tamil and emoji included), mouse support, hyperlinks, inline images (sixel and kitty protocols) | 1 |
+| Tabs and splits | Tabs, horizontal and vertical splits, drag to rearrange, broadcast typing to several panes | 1 |
+| Sessions | Restores tabs, folders and scrollback after a restart; detach and re-attach like tmux | 3 |
+| Profiles | Per-profile shell (bash, zsh, fish), font, colours, starting folder; themes shared with the system theme | 1 |
+| Shell integration | Marks each command; jump between prompts; shows exit code and duration; notifies when a long command finishes in the background | 1 |
+| Search and copy | Search scrollback, copy on select (optional), copy a command's whole output with one click | 1 |
+| SSH manager | Saved hosts from `~/.ssh/config`, keys in the system keyring, one-click connect in a new tab | 3 |
+| Drop-down mode | A terminal that slides down from the top with a hotkey | 3 |
+| Accessibility | Works with the Orca screen reader; high-contrast themes; zoom | 1 |
+| Ask in plain words | A line starting with `#` asks the AI ("# find big files in Downloads"). It suggests a command and explains every part. **It never runs anything**: the user puts it in the prompt and presses Enter | 1 |
+| Explain as you type | Optional live line under the prompt saying what the command will do | 2 |
+| Fix the error | After a failed command: "Did you mean `git status`?" and a plain-words explanation of the error | 2 |
+| Danger warnings | Before `rm -rf`, `dd`, `mkfs`, `chmod -R 777 /` and similar, a plain-words warning with safer options ("Move to Bin instead") | 1 |
+| Privacy | Terminal output sent to cloud AI is first scanned for keys, tokens and passwords and masked; nothing leaves the device without the cloud indicator | 2 |
+| Package changes | `apt` and `flatpak` changes take a snapshot first, the same as when the AI makes them | 1 |
+| Memory | ≤ 30 MB per window | 1 |
+
+Engine: *builder's call*. Choose a proven terminal core rather than writing one, judged on memory use, rendering speed and screen-reader support. Candidates: VTE, foot, or the alacritty or wezterm terminal libraries.
 
 ## 8. Installer and migration
 
@@ -324,7 +357,7 @@ Proposal for the installer engine: **Calamares** (brandable, used by many distro
 
 ## 9. Privacy and business
 - On-device by default. Cloud requests are visible, opt-in and switchable off.
-- Free: the whole OS plus local AI. Paid: higher cloud usage (pricing open).
+- Free: the whole OS plus local AI. Cloud AI: the user's own OpenRouter key and spend, with a cap they set. No project-run billing in the beta; a hosted plan can come later.
 - No ads, and no selling of user data.
 
 ## 10. Roadmap
@@ -339,7 +372,6 @@ Proposal for the installer engine: **Calamares** (brandable, used by many distro
 ## 11. Open questions (founder)
 1. Final project name, and a trademark check on it.
 2. Who uses the first version. If outside testers come before Phase 4, they need a ready-made install image and a way to send feedback much earlier.
-3. How cloud AI is paid for: user brings their own API key, the project runs a metered service with a free monthly allowance, or both. A metered service needs accounts, rate limits and abuse controls built in Phase 2.
 
 ## 12. Left to the builder
 - Compositor and WebView stack for the shell.
