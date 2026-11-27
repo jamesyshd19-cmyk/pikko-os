@@ -233,3 +233,18 @@ async fn a_garbled_device_only_file_fails_closed() {
     svc.chooser.set_device_only(load_device_only(&file));
     svc.handle(Request::Ask { text: "make 3 slides about my bakery".into() }).await;
 }
+
+#[tokio::test]
+async fn over_cap_calls_are_reported_even_when_approval_ends_the_loop() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut calls = vec![call("page.read")];
+    calls.extend((0..6).map(|_| call("audio.set_volume")));
+    let svc = service(calls, &ran);
+    match svc.handle(Request::Ask { text: "why is my laptop slow".into() }).await {
+        Response::NeedsApproval { not_run, .. } => {
+            // 7 calls: 5 considered, 1 asked about, 4 held back + 2 over the cap... all 5 others listed.
+            assert_eq!(not_run.len(), 5, "{not_run:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

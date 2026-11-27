@@ -190,6 +190,14 @@ impl Service {
                     not_run.extend(over_cap);
                     return Response::NeedsApproval { id, summary, details, not_run };
                 }
+                Response::Error { message } => {
+                    let tail = if over_cap.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Not run: {}.", over_cap.join(", "))
+                    };
+                    return Response::Error { message: format!("{message}{tail}") };
+                }
                 other => return other,
             }
         }

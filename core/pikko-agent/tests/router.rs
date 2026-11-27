@@ -69,3 +69,13 @@ fn only_real_make_something_requests_go_to_the_cloud() {
         assert_eq!(route(text, false), Route::Local, "{text}");
     }
 }
+
+#[test]
+fn the_artefact_noun_must_follow_the_verb_closely() {
+    for text in ["create a reminder to email mom", "write a note about the report"] {
+        assert_eq!(route(text, false), Route::Local, "{text}");
+    }
+    for text in ["make me a presentation about our bakery", "write a leave letter to my manager"] {
+        assert_eq!(route(text, false), Route::Cloud, "{text}");
+    }
+}
