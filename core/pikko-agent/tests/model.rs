@@ -297,3 +297,15 @@ async fn concurrent_requests_cannot_overshoot_the_cap() {
     assert!(spend.remaining() >= 0.0);
     assert!((spend.remaining() - 0.005).abs() < 1e-9, "{}", spend.remaining());
 }
+
+#[tokio::test]
+async fn rejections_that_are_never_billed_cost_nothing() {
+    for status in [401u16, 403, 429] {
+        let s = server_with(ResponseTemplate::new(status)).await;
+        let spend = Arc::new(SpendTracker::new(1.0));
+        let c = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone());
+        let long = "x".repeat(4000);
+        assert!(c.chat(&[Msg::user(&long)], &[]).await.is_err());
+        assert!((spend.remaining() - 1.0).abs() < 1e-12, "{status}: {}", spend.remaining());
+    }
+}

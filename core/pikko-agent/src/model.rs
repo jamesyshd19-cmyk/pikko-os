@@ -319,6 +319,12 @@ impl ChatClient for OpenAiCompatClient {
         };
         let status = resp.status();
         if !status.is_success() {
+            // Turned away before any work was done: nothing was billed.
+            if matches!(status.as_u16(), 401 | 403 | 429)
+                && let Some(r) = reservation
+            {
+                r.cancel();
+            }
             return Err(ModelError::Status(status.as_u16()));
         }
         let v: Value = resp.json().await.map_err(|_| ModelError::BadReply)?;
