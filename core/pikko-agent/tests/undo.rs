@@ -268,3 +268,33 @@ async fn allowed_folders_are_worked_out_on_each_call() {
     let cached = cache.join("thumbs").display().to_string();
     assert!(store.before(&plan("storage.delete", "x", vec![cached])).await.is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn cross_disk_copies_keep_modes_and_times() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, SystemTime};
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir_all(src.join("inner")).unwrap();
+    fs::write(src.join("inner/f.txt"), b"data").unwrap();
+    let long_ago = SystemTime::now() - Duration::from_secs(400 * 86_400);
+    fs::OpenOptions::new().write(true).open(src.join("inner/f.txt")).unwrap().set_modified(long_ago).unwrap();
+    fs::set_permissions(src.join("inner/f.txt"), fs::Permissions::from_mode(0o640)).unwrap();
+    fs::set_permissions(src.join("inner"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::File::open(src.join("inner")).unwrap().set_modified(long_ago).unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let dst = tmp.path().join("dst");
+    pikko_agent::undo::copy_tree(&src, &dst).unwrap();
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dst), 0o700);
+    assert_eq!(mode(&dst.join("inner")), 0o750);
+    assert_eq!(mode(&dst.join("inner/f.txt")), 0o640);
+    let when = |p: &std::path::Path| fs::metadata(p).unwrap().modified().unwrap();
+    let close = |a: SystemTime, b: SystemTime| {
+        a.duration_since(b).or_else(|e| Ok::<_, ()>(e.duration())).unwrap() < Duration::from_secs(2)
+    };
+    assert!(close(when(&dst.join("inner/f.txt")), long_ago));
+    assert!(close(when(&dst.join("inner")), long_ago));
+}

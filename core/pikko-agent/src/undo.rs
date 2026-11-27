@@ -596,7 +596,9 @@ pub fn move_path(from: &Path, to: &Path) -> Result<(), UndoError> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Copies a file or folder, keeping permissions and modification times, as a
+/// move between disks must look the same as a move on one disk.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
         #[cfg(unix)]
@@ -607,8 +609,13 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()))?;
         }
+        // Last, so a read-only folder could still be filled, and so adding the
+        // contents doesn't change the time.
+        fs::set_permissions(to, meta.permissions())?;
+        fs::File::open(to)?.set_modified(meta.modified()?)?;
     } else if meta.is_file() {
-        fs::copy(from, to)?;
+        fs::copy(from, to)?; // keeps the permissions
+        fs::File::open(to)?.set_modified(meta.modified()?)?;
     } else {
         return Err(io::Error::other("it contains a special file I can't copy"));
     }
