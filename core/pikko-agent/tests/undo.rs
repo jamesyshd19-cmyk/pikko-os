@@ -252,3 +252,19 @@ async fn snapper_refuses_to_claim_it_restored_files() {
     assert!(snapper.restore(&snap).await.is_err());
     assert!(runner.calls().is_empty());
 }
+
+#[tokio::test]
+async fn allowed_folders_are_worked_out_on_each_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let h = home.clone();
+    let store = FallbackUndo::new(tmp.path().join("staging"))
+        .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&h)));
+    // The cache folder appears only after the store was created.
+    let cache = home.join(".cache");
+    fs::create_dir_all(cache.join("thumbs")).unwrap();
+    fs::write(cache.join("thumbs/a"), b"a").unwrap();
+    let cached = cache.join("thumbs").display().to_string();
+    assert!(store.before(&plan("storage.delete", "x", vec![cached])).await.is_ok());
+}

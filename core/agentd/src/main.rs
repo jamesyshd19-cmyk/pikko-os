@@ -86,7 +86,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let staging_for_history = staging.clone();
         let undo = FallbackUndo::new(staging)
             .with_runner(runner)
-            .with_file_roots(pikko_agent::tools::storage::cleanup_roots(&fake_home));
+            .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&fake_home)));
         let chooser = ModelChooser::new(
             Arc::new(OpenAiCompatClient::local("http://127.0.0.1:1/v1".into(), "none")),
             cloud_url,
@@ -117,9 +117,10 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     let staging = data.join("staging");
     let registry = default_registry(Arc::new(SystemRunner), staging.clone());
-    let roots = std::env::var_os("HOME")
-        .map(|h| pikko_agent::tools::storage::cleanup_roots(Path::new(&h)))
-        .unwrap_or_default();
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let roots: pikko_agent::undo::RootsFn = Arc::new(move || {
+        home_dir.as_deref().map(pikko_agent::tools::storage::cleanup_roots).unwrap_or_default()
+    });
     let undo = detect_undo_store(staging.clone(), roots);
     let chooser = ModelChooser::new(
         local,

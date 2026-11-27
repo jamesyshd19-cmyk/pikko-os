@@ -212,10 +212,13 @@ impl UndoStore for BtrfsSnapper {
 // ------------------------------------------------------------- fallback
 
 /// Smaller-scope undo for systems without btrfs.
+/// Works out the allowed folders at the moment they are needed.
+pub type RootsFn = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
+
 pub struct FallbackUndo {
     pub staging_dir: PathBuf,
     runner: Option<Arc<dyn CommandRunner>>,
-    file_roots: Option<Vec<PathBuf>>,
+    file_roots: Option<RootsFn>,
 }
 
 impl FallbackUndo {
@@ -231,6 +234,13 @@ impl FallbackUndo {
 
     /// Limits file staging to these (canonical) folders. Anything else is refused.
     pub fn with_file_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.file_roots = Some(Arc::new(move || roots.clone()));
+        self
+    }
+
+    /// Like `with_file_roots`, but the folders are looked up on every call, so
+    /// folders created later are included and removed ones are not.
+    pub fn with_file_roots_fn(mut self, roots: RootsFn) -> Self {
         self.file_roots = Some(roots);
         self
     }
@@ -274,7 +284,7 @@ impl UndoStore for FallbackUndo {
             "storage.delete" => {
                 let dir = self.staging_dir.join(&id);
                 let paths = plan.details.clone();
-                let roots = self.file_roots.clone();
+                let roots = self.file_roots.as_ref().map(|f| f());
                 let summary = plan.summary.clone();
                 let staged = tokio::task::spawn_blocking(move || stage_files(dir, paths, roots, &summary))
                     .await
@@ -659,14 +669,14 @@ fn on_path(program: &str) -> bool {
 }
 
 /// Picks btrfs snapshots when the root filesystem is btrfs and snapper exists.
-pub fn detect_undo_store(staging: PathBuf, file_roots: Vec<PathBuf>) -> Box<dyn UndoStore> {
+pub fn detect_undo_store(staging: PathBuf, file_roots: RootsFn) -> Box<dyn UndoStore> {
     let is_btrfs = SystemRunner
         .run(&["findmnt", "-no", "FSTYPE", "/"])
         .map(|s| s.trim() == "btrfs")
         .unwrap_or(false);
     let fallback = FallbackUndo::new(staging)
         .with_runner(Arc::new(SystemRunner))
-        .with_file_roots(file_roots);
+        .with_file_roots_fn(file_roots);
     if is_btrfs && on_path("snapper") {
         Box::new(RoutedUndo::new(
             Box::new(BtrfsSnapper { runner: Arc::new(SystemRunner) }),
