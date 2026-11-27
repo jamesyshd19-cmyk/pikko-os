@@ -5,3 +5,8 @@ build/
 dist/
 *.log
 .env
+
+# AI assistant files stay local, never in the repo
+CLAUDE.md
+CLAUDE.local.md
+.claude/
