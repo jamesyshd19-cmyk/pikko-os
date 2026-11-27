@@ -20,6 +20,30 @@ pub struct Service {
     pub chooser: ModelChooser,
     /// Where to save permission changes.
     pub policy_path: Option<PathBuf>,
+    /// Where the "This device only" switch is remembered.
+    pub device_only_path: Option<PathBuf>,
+}
+
+/// Reads the saved "This device only" switch. Missing or unreadable means off.
+pub fn load_device_only(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).map(|t| t.trim() == "on").unwrap_or(false)
+}
+
+/// Saves the switch atomically (temporary file, flush, rename).
+pub fn save_device_only(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(if on { b"on\n" } else { b"off\n" })?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
 }
 
 fn outcome_response(o: Outcome) -> Response {
@@ -72,6 +96,13 @@ impl Service {
             }
             Request::SetDeviceOnly { on } => {
                 self.chooser.set_device_only(on);
+                if let Some(path) = &self.device_only_path
+                    && save_device_only(path, on).is_err()
+                {
+                    return Response::Error {
+                        message: "I switched that, but couldn't save it for next time.".into(),
+                    };
+                }
                 Response::Done {
                     message: if on {
                         "Okay, everything now stays on this device.".into()

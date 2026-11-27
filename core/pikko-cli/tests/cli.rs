@@ -155,6 +155,12 @@ fn device_only_switch_works_from_the_command_line() {
 fn control_sequences_from_the_daemon_never_reach_the_terminal() {
     let d = start();
     let downloads = d.socket.parent().unwrap().join("fake-home/Downloads");
+    // The daemon seeds its pretend home just after it starts listening.
+    let seeded = Instant::now() + Duration::from_secs(10);
+    while !downloads.join("setup.deb").exists() {
+        assert!(Instant::now() < seeded, "fake home was not seeded");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let evil = downloads.join("evil\u{1b}[2Jname.iso");
     std::fs::write(&evil, b"x").unwrap();
     let f = std::fs::OpenOptions::new().write(true).open(&evil).unwrap();

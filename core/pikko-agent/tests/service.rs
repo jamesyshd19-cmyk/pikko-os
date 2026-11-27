@@ -62,6 +62,7 @@ fn service(calls: Vec<ToolCall>, ran: &Arc<AtomicUsize>) -> Service {
             Arc::new(SpendTracker::new(0.0)),
         ),
         policy_path: None,
+        device_only_path: None,
     }
 }
 
@@ -142,4 +143,42 @@ async fn safe_mode_is_only_cleared_by_the_users_confirmation() {
     assert!(matches!(svc.handle(Request::ClearSafeMode).await, Response::Done { .. }));
     assert!(matches!(svc.handle(ask()).await, Response::Done { .. }));
     assert!(!pikko_agent::tier::load_policy(&path).0.is_safe_mode());
+}
+
+#[tokio::test]
+async fn device_only_survives_a_restart() {
+    use pikko_agent::service::load_device_only;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("device_only");
+    assert!(!load_device_only(&file));
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut svc = service(vec![], &ran);
+    svc.device_only_path = Some(file.clone());
+    svc.handle(Request::SetDeviceOnly { on: true }).await;
+
+    // A new process: everything is rebuilt from disk.
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&cloud).await;
+    let store = MemoryStore::default();
+    pikko_agent::secrets::SecretStore::set(&store, pikko_agent::model::OPENROUTER_KEY, "k").unwrap();
+    let mut reborn = service(vec![], &ran);
+    reborn.chooser = ModelChooser::new(
+        Arc::new(ScriptedModel(vec![])),
+        format!("{}/v1", cloud.uri()),
+        "m".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    reborn.chooser.set_device_only(load_device_only(&file));
+    assert!(reborn.chooser.is_device_only());
+    let resp = reborn.handle(Request::Ask { text: "make 3 slides about my bakery".into() }).await;
+    assert!(!matches!(resp, Response::Error { .. }), "{resp:?}");
+
+    // Turning it off is remembered too.
+    svc.handle(Request::SetDeviceOnly { on: false }).await;
+    assert!(!load_device_only(&file));
 }

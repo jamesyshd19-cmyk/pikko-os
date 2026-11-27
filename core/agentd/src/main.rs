@@ -12,7 +12,7 @@ use pikko_agent::model::{
     DEFAULT_CLOUD_URL, DEFAULT_LOCAL_URL, ModelChooser, OpenAiCompatClient, SpendTracker,
 };
 use pikko_agent::secrets::{MemoryStore, SecretStore};
-use pikko_agent::service::Service;
+use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
 use pikko_agent::tools::{default_registry, registry_for_home};
 use pikko_agent::undo::{load_file_snapshots, CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
@@ -102,6 +102,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
                 executor,
                 chooser,
                 policy_path: None,
+                device_only_path: None,
             },
             None,
         ));
@@ -128,10 +129,16 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         Arc::new(SpendTracker::with_file(cap, data.join("spend.json"))),
     );
     let chooser = chooser.with_fallback_price(fallback_price);
-    chooser.set_device_only(args.device_only);
+    let device_only_path = data.join("device_only");
+    chooser.set_device_only(args.device_only || load_device_only(&device_only_path));
     let executor = Executor::new(policy, registry, undo);
     executor.load_history(load_file_snapshots(&staging));
-    let service = Service { executor, chooser, policy_path: Some(policy_path) };
+    let service = Service {
+        executor,
+        chooser,
+        policy_path: Some(policy_path),
+        device_only_path: Some(device_only_path),
+    };
     Ok((service, Some(staging)))
 }
 
