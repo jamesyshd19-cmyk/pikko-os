@@ -549,10 +549,40 @@ pub fn load_file_snapshots(staging: &Path) -> Vec<(String, SystemTime, Snapshot)
     out
 }
 
+/// Compares two files in chunks, so a huge file is never held in memory.
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let mut fa = fs::File::open(a)?;
+    let mut fb = fs::File::open(b)?;
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let na = read_full(&mut fa, &mut ba)?;
+        let nb = read_full(&mut fb, &mut bb)?;
+        if na != nb || ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+
+    fn read_full(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = f.read(&mut buf[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        Ok(filled)
+    }
+}
+
 fn same_tree(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else { return false };
     if ma.is_file() && mb.is_file() {
-        return ma.len() == mb.len() && fs::read(a).ok() == fs::read(b).ok();
+        return ma.len() == mb.len() && same_bytes(a, b).unwrap_or(false);
     }
     if ma.is_dir() && mb.is_dir() {
         let names = |p: &Path| -> Option<Vec<std::ffi::OsString>> {

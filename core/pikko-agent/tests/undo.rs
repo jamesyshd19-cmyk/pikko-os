@@ -298,3 +298,26 @@ fn cross_disk_copies_keep_modes_and_times() {
     assert!(close(when(&dst.join("inner/f.txt")), long_ago));
     assert!(close(when(&dst.join("inner")), long_ago));
 }
+
+#[tokio::test]
+async fn large_files_are_compared_correctly_in_chunks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("big.iso");
+    let mut data = vec![7u8; 5 * 1024 * 1024];
+    fs::write(&f, &data).unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let snap = store.before(&plan("storage.delete", "x", vec![f.display().to_string()])).await.unwrap();
+    let staged = staged_pairs(&snap)[0].1.clone();
+
+    // Same size, same bytes: already back, so restoring is fine.
+    fs::write(&f, &data).unwrap();
+    store.restore(&snap).await.unwrap();
+    // Same size, last byte different: a real conflict.
+    *data.last_mut().unwrap() = 8;
+    fs::write(&f, &data).unwrap();
+    assert!(staged.exists());
+    assert!(store.restore(&snap).await.is_err());
+    // Different size is a conflict too.
+    fs::write(&f, b"short").unwrap();
+    assert!(store.restore(&snap).await.is_err());
+}
