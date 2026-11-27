@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -56,18 +56,70 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
         let (prog, args) = argv
             .split_first()
             .ok_or_else(|| UndoError::Failed("No command given".into()))?;
-        let out = std::process::Command::new(prog)
+        let mut child = Command::new(prog)
             .args(args)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .map_err(|e| UndoError::Failed(format!("I couldn't start {prog} ({e})")))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        // Read output on its own thread so a chatty program can't fill the pipe.
+        let mut stdout = child.stdout.take().expect("piped");
+        let reader = std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = stdout.read_to_string(&mut out);
+            out
+        });
+        let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(UndoError::Failed(format!("{prog} took too long, so I stopped it")));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return Err(UndoError::Failed(format!("I lost track of {prog} ({e})"))),
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        if status.success() {
+            Ok(out.trim().to_string())
         } else {
             Err(UndoError::Failed(format!("{prog} didn't finish properly")))
         }
+    }
+}
+
+/// How long an external command may run before it is stopped.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs a command off the async threads, with a time limit.
+pub async fn run_command(runner: &Arc<dyn CommandRunner>, argv: &[&str]) -> Result<String, UndoError> {
+    run_command_with(runner, argv, COMMAND_TIMEOUT).await
+}
+
+pub async fn run_command_with(
+    runner: &Arc<dyn CommandRunner>,
+    argv: &[&str],
+    timeout: Duration,
+) -> Result<String, UndoError> {
+    let runner = runner.clone();
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let job = tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        runner.run(&refs)
+    });
+    match tokio::time::timeout(timeout, job).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(UndoError::Failed("The command was interrupted".into())),
+        Err(_) => Err(UndoError::Failed("That took too long, so I stopped waiting".into())),
     }
 }
 
@@ -77,11 +129,17 @@ pub struct FakeRunner {
     output: String,
     calls: Arc<Mutex<Vec<Vec<String>>>>,
     fail: Arc<Mutex<bool>>,
+    delay: Duration,
 }
 
 impl FakeRunner {
     pub fn new(output: &str) -> Self {
         FakeRunner { output: output.to_string(), ..Default::default() }
+    }
+    /// Makes every command take this long, like a stuck program.
+    pub fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
     }
     pub fn calls(&self) -> Vec<Vec<String>> {
         self.calls.lock().unwrap().clone()
@@ -94,6 +152,7 @@ impl FakeRunner {
 impl CommandRunner for FakeRunner {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError> {
         self.calls.lock().unwrap().push(argv.iter().map(|s| s.to_string()).collect());
+        std::thread::sleep(self.delay);
         if *self.fail.lock().unwrap() {
             return Err(UndoError::Failed("The command failed".into()));
         }
@@ -111,7 +170,7 @@ pub trait UndoStore: Send + Sync {
 // ---------------------------------------------------------------- btrfs
 
 pub struct BtrfsSnapper {
-    pub runner: Box<dyn CommandRunner>,
+    pub runner: Arc<dyn CommandRunner>,
 }
 
 #[async_trait]
@@ -122,9 +181,11 @@ impl UndoStore for BtrfsSnapper {
 
     async fn before(&self, plan: &ActionPlan) -> Result<Snapshot, UndoError> {
         let label = format!("Before: {}", plan.summary);
-        let out = self
-            .runner
-            .run(&["snapper", "create", "--print-number", "--description", &label])?;
+        let out = run_command(
+            &self.runner,
+            &["snapper", "create", "--print-number", "--description", &label],
+        )
+        .await?;
         let id = out.trim().to_string();
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
             return Err(UndoError::Failed("I couldn't save a restore point first".into()));
@@ -134,7 +195,7 @@ impl UndoStore for BtrfsSnapper {
 
     async fn restore(&self, snap: &Snapshot) -> Result<(), UndoError> {
         let range = format!("{}..0", snap.id);
-        self.runner.run(&["snapper", "undochange", &range])?;
+        run_command(&self.runner, &["snapper", "undochange", &range]).await?;
         Ok(())
     }
 }
@@ -207,16 +268,15 @@ impl UndoStore for FallbackUndo {
                 SnapshotKind::Files { staged }
             }
             a if a.starts_with("display.") => {
-                let out = self.runner()?.run(&["brightnessctl", "-m"])?;
+                let out = run_command(self.runner()?, &["brightnessctl", "-m"]).await?;
                 let previous = percent_from_brightness(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current brightness".into())
                 })?;
                 SnapshotKind::Setting { key: plan.action.clone(), previous }
             }
             a if a.starts_with("audio.") => {
-                let out = self
-                    .runner()?
-                    .run(&["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])?;
+                let out =
+                    run_command(self.runner()?, &["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]).await?;
                 let previous = percent_from_volume(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current volume".into())
                 })?;
@@ -242,10 +302,10 @@ impl UndoStore for FallbackUndo {
             SnapshotKind::Setting { key, previous } => {
                 let runner = self.runner()?;
                 if key.starts_with("display.") {
-                    runner.run(&["brightnessctl", "set", &format!("{previous}%")])?;
+                    run_command(runner, &["brightnessctl", "set", &format!("{previous}%")]).await?;
                 } else if key.starts_with("audio.") {
                     let v: f64 = previous.parse::<f64>().unwrap_or(0.0) / 100.0;
-                    runner.run(&["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v:.2}")])?;
+                    run_command(runner, &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v:.2}")]).await?;
                 }
                 Ok(())
             }
@@ -451,7 +511,7 @@ pub fn detect_undo_store(staging: PathBuf) -> Box<dyn UndoStore> {
         .map(|s| s.trim() == "btrfs")
         .unwrap_or(false);
     if is_btrfs && on_path("snapper") {
-        Box::new(BtrfsSnapper { runner: Box::new(SystemRunner) })
+        Box::new(BtrfsSnapper { runner: Arc::new(SystemRunner) })
     } else {
         Box::new(FallbackUndo::new(staging).with_runner(Arc::new(SystemRunner)))
     }

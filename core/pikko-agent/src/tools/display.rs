@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::int_arg;
 use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
-use crate::undo::{CommandRunner, percent_from_brightness};
+use crate::undo::{CommandRunner, run_command, percent_from_brightness};
 
 const ACTION: &str = "display.brightness";
 /// The screen must never be able to go black.
@@ -33,11 +33,9 @@ fn percent_of(plan: &ActionPlan) -> Result<&str, ToolError> {
         .ok_or_else(|| ToolError::Failed("I lost track of the brightness".into()))
 }
 
-async fn apply_percent(runner: &dyn CommandRunner, plan: &ActionPlan) -> Result<Outcome, ToolError> {
+async fn apply_percent(runner: &Arc<dyn CommandRunner>, plan: &ActionPlan) -> Result<Outcome, ToolError> {
     let p = percent_of(plan)?;
-    runner
-        .run(&["brightnessctl", "set", &format!("{p}%")])
-        .map_err(|e| ToolError::Failed(e.to_string()))?;
+    run_command(runner, &["brightnessctl", "set", &format!("{p}%")]).await.map_err(|e| ToolError::Failed(e.to_string()))?;
     Ok(Outcome::Done { message: plan.summary.clone() })
 }
 
@@ -58,7 +56,7 @@ impl Tool for SetBrightness {
         Ok(plan_for(p.clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(self.runner.as_ref(), plan).await
+        apply_percent(&self.runner, plan).await
     }
 }
 
@@ -76,16 +74,13 @@ impl Tool for AdjustBrightness {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let delta = int_arg(args, "delta", "how much brighter or dimmer you want the screen")?;
-        let out = self
-            .runner
-            .run(&["brightnessctl", "-m"])
-            .map_err(|_| ToolError::Failed("I couldn't read the current brightness.".into()))?;
+        let out = run_command(&self.runner, &["brightnessctl", "-m"]).await.map_err(|_| ToolError::Failed("I couldn't read the current brightness.".into()))?;
         let current: i64 = percent_from_brightness(&out)
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| ToolError::Failed("I couldn't read the current brightness.".into()))?;
         Ok(plan_for((current + delta.clamp(-100, 100)).clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(self.runner.as_ref(), plan).await
+        apply_percent(&self.runner, plan).await
     }
 }

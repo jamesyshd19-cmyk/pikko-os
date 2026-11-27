@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pikko_agent::tools::default_registry;
-use pikko_agent::undo::FakeRunner;
+use pikko_agent::undo::{CommandRunner, FakeRunner, run_command_with};
 use pikko_agent::{Outcome, Registry};
 use serde_json::{Value, json};
 
@@ -99,4 +99,36 @@ async fn brightness_never_goes_below_five_percent() {
     let (summary, _) = run(&reg, "display.adjust_brightness", json!({"delta": -100})).await;
     assert_eq!(summary, "Set brightness to 5%");
     assert_eq!(last(&runner), vec!["brightnessctl", "set", "5%"]);
+}
+
+#[tokio::test]
+async fn a_slow_command_does_not_stall_other_work() {
+    use std::time::{Duration, Instant};
+    let runner = FakeRunner::new("").with_delay(Duration::from_millis(400));
+    let reg = Arc::new(default_registry(Arc::new(runner), "/tmp/pikko-test-staging".into()));
+    let slow = {
+        let reg = reg.clone();
+        tokio::spawn(async move {
+            let t = reg.get("audio.set_volume").unwrap();
+            let args = json!({"percent": 30});
+            let plan = t.plan(&args).await.unwrap();
+            t.apply(&plan, &args).await
+        })
+    };
+    let start = Instant::now();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
+    assert!(start.elapsed() < Duration::from_millis(250), "the runtime was blocked");
+    assert!(slow.await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn a_stuck_command_gives_up_with_a_plain_message() {
+    use std::time::Duration;
+    let runner: Arc<dyn CommandRunner> =
+        Arc::new(FakeRunner::new("").with_delay(Duration::from_millis(500)));
+    let err = run_command_with(&runner, &["wpctl", "status"], Duration::from_millis(50))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("too long"), "{err}");
 }

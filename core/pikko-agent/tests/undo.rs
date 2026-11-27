@@ -70,7 +70,7 @@ async fn fallback_remembers_previous_setting() {
 #[tokio::test]
 async fn snapper_uses_fixed_argv() {
     let runner = FakeRunner::new("42");
-    let snapper = BtrfsSnapper { runner: Box::new(runner.clone()) };
+    let snapper = BtrfsSnapper { runner: Arc::new(runner.clone()) };
     let snap = snapper.before(&plan("storage.delete", "Free up space", vec![])).await.unwrap();
     assert_eq!(
         runner.calls()[0],

@@ -48,6 +48,7 @@ pub fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct StorageCleanup {
     home: PathBuf,
     staging: PathBuf,
@@ -144,18 +145,8 @@ impl StorageCleanup {
     }
 }
 
-#[async_trait]
-impl Tool for StorageCleanup {
-    fn name(&self) -> &'static str { "storage.cleanup" }
-    fn action(&self) -> &'static str { "storage.delete" }
-    fn description(&self) -> &'static str {
-        "Free up disk space by moving old installers, app caches and Bin contents to a safe folder."
-    }
-    fn schema(&self) -> Value {
-        json!({"type":"object","properties":{}})
-    }
-
-    async fn plan(&self, _args: &Value) -> Result<ActionPlan, ToolError> {
+impl StorageCleanup {
+    fn plan_sync(&self) -> Result<ActionPlan, ToolError> {
         let items = self.candidates();
         if items.is_empty() {
             return Err(ToolError::Failed(
@@ -176,7 +167,7 @@ impl Tool for StorageCleanup {
         })
     }
 
-    async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
+    fn apply_sync(&self, plan: &ActionPlan) -> Result<Outcome, ToolError> {
         // Check everything before moving anything.
         let mut paths = Vec::new();
         for raw in &plan.details {
@@ -202,5 +193,32 @@ impl Tool for StorageCleanup {
                 plan.details.len()
             ),
         })
+    }
+}
+
+#[async_trait]
+impl Tool for StorageCleanup {
+    fn name(&self) -> &'static str { "storage.cleanup" }
+    fn action(&self) -> &'static str { "storage.delete" }
+    fn description(&self) -> &'static str {
+        "Free up disk space by moving old installers, app caches and Bin contents to a safe folder."
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{}})
+    }
+
+    async fn plan(&self, _args: &Value) -> Result<ActionPlan, ToolError> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.plan_sync())
+            .await
+            .map_err(|_| ToolError::Failed("The scan was interrupted.".into()))?
+    }
+
+    async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
+        let me = self.clone();
+        let plan = plan.clone();
+        tokio::task::spawn_blocking(move || me.apply_sync(&plan))
+            .await
+            .map_err(|_| ToolError::Failed("The cleanup was interrupted.".into()))?
     }
 }
