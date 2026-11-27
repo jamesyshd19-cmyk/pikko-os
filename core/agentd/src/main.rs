@@ -1,0 +1,193 @@
+//! agentd: serves the assistant over a Unix socket, one JSON line per message.
+
+mod fake;
+
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clap::Parser;
+use pikko_agent::ipc::{Request, Response, default_socket_path};
+use pikko_agent::model::{
+    DEFAULT_CLOUD_URL, DEFAULT_LOCAL_URL, ModelChooser, OpenAiCompatClient, SpendTracker,
+};
+use pikko_agent::secrets::{MemoryStore, SecretStore};
+use pikko_agent::service::Service;
+use pikko_agent::tools::{default_registry, registry_for_home};
+use pikko_agent::undo::{CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
+use pikko_agent::{Executor, Policy};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+#[derive(Parser)]
+#[command(name = "agentd", about = "The Pikko assistant")]
+struct Args {
+    /// Socket to listen on. Defaults to $XDG_RUNTIME_DIR/pikko/agentd.sock.
+    #[arg(long)]
+    socket: Option<PathBuf>,
+    /// Use pretend system tools and a pretend home folder (for tests).
+    #[arg(long)]
+    fake_system: bool,
+    /// Never use the cloud.
+    #[arg(long)]
+    device_only: bool,
+}
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+fn base_dir(var: &str, fallback: &str) -> PathBuf {
+    if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
+        return PathBuf::from(d).join("pikko");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join(fallback).join("pikko")
+}
+
+fn secret_store() -> Arc<dyn SecretStore> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(pikko_agent::secrets::KeyringStore)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Arc::new(MemoryStore::default())
+    }
+}
+
+fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
+    let cap: f64 = env_or("PIKKO_MONTHLY_CAP_USD", "5").parse().unwrap_or(5.0);
+    let local = Arc::new(OpenAiCompatClient::local(
+        env_or("PIKKO_LOCAL_URL", DEFAULT_LOCAL_URL),
+        &env_or("PIKKO_LOCAL_MODEL", "llama3.2:3b"),
+    ));
+    let cloud_url = env_or("PIKKO_CLOUD_URL", DEFAULT_CLOUD_URL);
+    let cloud_model = env_or("PIKKO_CLOUD_MODEL", "openrouter/auto");
+
+    if args.fake_system {
+        let base = socket.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        let home = base.join("fake-home");
+        let staging = base.join("staging");
+        fake::seed_home(&home)?;
+        let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
+        let registry = registry_for_home(runner.clone(), staging.clone(), Some(home));
+        let undo = FallbackUndo::new(staging).with_runner(runner);
+        let chooser = ModelChooser::new(
+            Arc::new(OpenAiCompatClient::local("http://127.0.0.1:1/v1".into(), "none")),
+            cloud_url,
+            cloud_model,
+            Arc::new(MemoryStore::default()),
+            Arc::new(SpendTracker::new(0.0)),
+        );
+        chooser.set_device_only(true);
+        return Ok(Service {
+            executor: Executor::new(Policy::defaults(), registry, Box::new(undo)),
+            chooser,
+            policy_path: None,
+        });
+    }
+
+    let config = base_dir("XDG_CONFIG_HOME", ".config");
+    let data = base_dir("XDG_DATA_HOME", ".local/share");
+    let policy_path = config.join("policy.toml");
+    let policy = match std::fs::read_to_string(&policy_path) {
+        Ok(text) => Policy::from_toml(&text).unwrap_or_else(|e| {
+            eprintln!("{e} Using the standard permissions instead.");
+            Policy::defaults()
+        }),
+        Err(_) => Policy::defaults(),
+    };
+    let staging = data.join("staging");
+    let registry = default_registry(Arc::new(SystemRunner), staging.clone());
+    let undo = detect_undo_store(staging);
+    let chooser = ModelChooser::new(
+        local,
+        cloud_url,
+        cloud_model,
+        secret_store(),
+        Arc::new(SpendTracker::with_file(cap, data.join("spend.json"))),
+    );
+    chooser.set_device_only(args.device_only);
+    Ok(Service { executor: Executor::new(policy, registry, undo), chooser, policy_path: Some(policy_path) })
+}
+
+async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read.take(64 * 1024));
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let response = match serde_json::from_str::<Request>(line.trim()) {
+            Ok(req) => service.handle(req).await,
+            Err(_) => Response::Error { message: "I didn't understand that request.".into() },
+        };
+        let Ok(mut out) = serde_json::to_string(&response) else { return };
+        out.push('\n');
+        if write.write_all(out.as_bytes()).await.is_err() {
+            return;
+        }
+        // Allow the next request on this connection its own byte budget.
+        reader.get_mut().set_limit(64 * 1024);
+    }
+}
+
+fn bind(socket: &Path) -> std::io::Result<UnixListener> {
+    if let Some(dir) = socket.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(socket) {
+        // Only clear out an old socket, never some other kind of file.
+        if meta.file_type().is_socket() {
+            std::fs::remove_file(socket)?;
+        } else {
+            return Err(std::io::Error::other("something else is already at the socket path"));
+        }
+    }
+    let listener = UnixListener::bind(socket)?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    let args = Args::parse();
+    let Some(socket) = args.socket.clone().or_else(default_socket_path) else {
+        eprintln!("I couldn't find where to listen. Use --socket to tell me.");
+        return std::process::ExitCode::from(1);
+    };
+    let service = match build_service(&args, &socket) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("I couldn't get ready: {e}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+    let listener = match bind(&socket) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("I couldn't start listening: {e}");
+            return std::process::ExitCode::from(1);
+        }
+    };
+
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                if let Ok((stream, _)) = accepted {
+                    tokio::spawn(serve_connection(service.clone(), stream));
+                }
+            }
+            _ = tokio::signal::ctrl_c() => break,
+            _ = terminate.recv() => break,
+        }
+    }
+    let _ = std::fs::remove_file(&socket);
+    std::process::ExitCode::SUCCESS
+}

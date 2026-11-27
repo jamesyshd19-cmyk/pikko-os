@@ -38,3 +38,10 @@ fn everything_else_is_local() {
     assert_eq!(route("why is my laptop slow", false), Route::Local);
     assert_eq!(route("why is the volume so low on this video", false), Route::Local);
 }
+
+#[test]
+fn free_up_space_is_a_direct_cleanup() {
+    for text in ["free up space", "Free up some disk space please", "clean up my computer"] {
+        assert_eq!(route(text, false), direct("storage.cleanup", json!({})), "{text}");
+    }
+}

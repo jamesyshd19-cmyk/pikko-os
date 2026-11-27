@@ -1,8 +1,10 @@
 pub mod executor;
 pub mod guard;
+pub mod ipc;
 pub mod model;
 pub mod router;
 pub mod secrets;
+pub mod service;
 pub mod tier;
 pub mod tool;
 pub mod tools;

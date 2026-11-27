@@ -19,12 +19,21 @@ pub(crate) fn int_arg(args: &Value, key: &str, what: &str) -> Result<i64, ToolEr
         .ok_or_else(|| ToolError::BadArgs(format!("I need to know {what}.")))
 }
 
+/// All built-in tools. Storage cleanup is included when a home folder is known.
 pub fn default_registry(runner: Arc<dyn CommandRunner>, staging: PathBuf) -> Registry {
+    registry_for_home(runner, staging, std::env::var_os("HOME").map(PathBuf::from))
+}
+
+pub fn registry_for_home(
+    runner: Arc<dyn CommandRunner>,
+    staging: PathBuf,
+    home: Option<PathBuf>,
+) -> Registry {
     let mut reg = Registry::new();
     display::register(&mut reg, runner.clone());
     audio::register(&mut reg, runner);
-    if let Some(home) = std::env::var_os("HOME") {
-        reg.register(Box::new(storage::StorageCleanup::new(PathBuf::from(home), staging)));
+    if let Some(home) = home {
+        reg.register(Box::new(storage::StorageCleanup::new(home, staging)));
     }
     reg
 }

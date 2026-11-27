@@ -1,0 +1,13 @@
+[package]
+name = "agentd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap = { version = "~4.6", features = ["derive"] }
+pikko-agent = { path = "../pikko-agent" }
+serde_json = "~1.0"
+tokio = { version = "~1.54", features = ["rt", "macros", "net", "io-util", "signal", "time"] }
+uuid = "~1.29"

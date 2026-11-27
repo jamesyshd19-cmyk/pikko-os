@@ -20,6 +20,7 @@ struct Patterns {
     adjust_turn_first: Regex,
     set: Regex,
     mute: Regex,
+    cleanup: Regex,
     making: Regex,
 }
 
@@ -40,6 +41,10 @@ fn patterns() -> &'static Patterns {
         .unwrap(),
         mute: Regex::new(
             r"(?i)^(?:please\s+)?(un)?mute(?:\s+(?:the\s+)?(?:sound|volume|audio))?(?:\s+please)?$",
+        )
+        .unwrap(),
+        cleanup: Regex::new(
+            r"(?i)^(?:please\s+)?(?:free\s+up\s+(?:some\s+)?(?:disk\s+)?space|clean\s+up\s+(?:my\s+)?(?:computer|disk|files|storage))(?:\s+please)?$",
         )
         .unwrap(),
         making: Regex::new(
@@ -82,6 +87,9 @@ pub fn route(text: &str, device_only: bool) -> Route {
     if let Some(c) = p.mute.captures(t) {
         let on = c.get(1).is_none();
         return Route::Direct(ToolCall { tool: "audio.mute".into(), args: json!({ "on": on }) });
+    }
+    if p.cleanup.is_match(t) {
+        return Route::Direct(ToolCall { tool: "storage.cleanup".into(), args: json!({}) });
     }
     if p.making.is_match(t) && !device_only {
         return Route::Cloud;
