@@ -64,7 +64,8 @@ async fn fallback_remembers_previous_setting() {
     }
     store.restore(&snap).await.unwrap();
     let calls = runner.calls();
-    assert_eq!(calls.last().unwrap(), &vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.35"]);
+    assert_eq!(calls[calls.len() - 2], vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.35"]);
+    assert_eq!(calls.last().unwrap(), &vec!["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
 }
 
 #[tokio::test]
@@ -179,4 +180,21 @@ async fn symlinked_parents_and_special_files_are_refused_or_skipped() {
         .unwrap();
     assert!(staged_pairs(&snap).is_empty());
     assert!(fifo.exists());
+}
+
+#[tokio::test]
+async fn undoing_a_mute_really_unmutes_and_a_muted_start_stays_muted() {
+    let runner = FakeRunner::new("Volume: 0.35");
+    let store = FallbackUndo::new("/tmp/none".into()).with_runner(Arc::new(runner.clone()));
+    let snap = store.before(&plan("audio.volume", "Mute the sound", vec![])).await.unwrap();
+    store.restore(&snap).await.unwrap();
+    assert_eq!(runner.calls().last().unwrap(), &vec!["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
+
+    let runner = FakeRunner::new("Volume: 0.20 [MUTED]");
+    let store = FallbackUndo::new("/tmp/none".into()).with_runner(Arc::new(runner.clone()));
+    let snap = store.before(&plan("audio.volume", "Set volume", vec![])).await.unwrap();
+    store.restore(&snap).await.unwrap();
+    let calls = runner.calls();
+    assert_eq!(calls[calls.len() - 2], vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.20"]);
+    assert_eq!(calls.last().unwrap(), &vec!["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]);
 }

@@ -240,6 +240,10 @@ pub(crate) fn percent_from_brightness(out: &str) -> Option<String> {
     digits.parse::<u32>().ok().map(|n| n.to_string())
 }
 
+pub(crate) fn is_muted(out: &str) -> bool {
+    out.contains("[MUTED]")
+}
+
 pub(crate) fn percent_from_volume(out: &str) -> Option<String> {
     // `wpctl get-volume` prints: Volume: 0.35 [MUTED]
     let v: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
@@ -280,6 +284,8 @@ impl UndoStore for FallbackUndo {
                 let previous = percent_from_volume(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current volume".into())
                 })?;
+                // Remember the mute switch too, so Undo really unmutes.
+                let previous = if is_muted(&out) { format!("{previous} muted") } else { previous };
                 SnapshotKind::Setting { key: plan.action.clone(), previous }
             }
             _ => {
@@ -304,8 +310,12 @@ impl UndoStore for FallbackUndo {
                 if key.starts_with("display.") {
                     run_command(runner, &["brightnessctl", "set", &format!("{previous}%")]).await?;
                 } else if key.starts_with("audio.") {
-                    let v: f64 = previous.parse::<f64>().unwrap_or(0.0) / 100.0;
+                    let muted = previous.ends_with(" muted");
+                    let percent = previous.trim_end_matches(" muted");
+                    let v: f64 = percent.parse::<f64>().unwrap_or(0.0) / 100.0;
                     run_command(runner, &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v:.2}")]).await?;
+                    let flag = if muted { "1" } else { "0" };
+                    run_command(runner, &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", flag]).await?;
                 }
                 Ok(())
             }
