@@ -1,0 +1,231 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use pikko_agent::executor::*;
+use pikko_agent::tool::*;
+use pikko_agent::undo::*;
+use pikko_agent::{Policy, Tier};
+use serde_json::{Value, json};
+
+struct CountingTool {
+    name: &'static str,
+    action: &'static str,
+    applied: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for CountingTool {
+    fn name(&self) -> &'static str { self.name }
+    fn action(&self) -> &'static str { self.action }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan {
+            action: self.action.into(),
+            summary: format!("Run {}", self.name),
+            details: vec![],
+            needs_undo: true,
+        })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        self.applied.fetch_add(1, SeqCst);
+        Ok(Outcome::Done { message: "done".into() })
+    }
+}
+
+#[derive(Clone)]
+struct FakeUndo {
+    can: Arc<AtomicBool>,
+    fail: Arc<AtomicBool>,
+    before_count: Arc<AtomicUsize>,
+    restore_count: Arc<AtomicUsize>,
+}
+
+impl FakeUndo {
+    fn new() -> Self {
+        FakeUndo {
+            can: Arc::new(AtomicBool::new(true)),
+            fail: Arc::new(AtomicBool::new(false)),
+            before_count: Arc::new(AtomicUsize::new(0)),
+            restore_count: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+#[async_trait]
+impl UndoStore for FakeUndo {
+    fn can_undo(&self, _: &str) -> bool { self.can.load(SeqCst) }
+    async fn before(&self, plan: &ActionPlan) -> Result<Snapshot, UndoError> {
+        if self.fail.load(SeqCst) {
+            return Err(UndoError::Failed("disk full".into()));
+        }
+        self.before_count.fetch_add(1, SeqCst);
+        Ok(Snapshot {
+            id: "1".into(),
+            label: plan.summary.clone(),
+            created: SystemTime::now(),
+            kind: SnapshotKind::System,
+        })
+    }
+    async fn restore(&self, _: &Snapshot) -> Result<(), UndoError> {
+        self.restore_count.fetch_add(1, SeqCst);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    exec: Executor,
+    undo: FakeUndo,
+    applied: Arc<AtomicUsize>,
+}
+
+fn fixture() -> Fixture {
+    fixture_with(Policy::defaults())
+}
+
+fn fixture_with(policy: Policy) -> Fixture {
+    let applied = Arc::new(AtomicUsize::new(0));
+    let mut reg = Registry::new();
+    for (name, action) in [
+        ("audio.set_volume", "audio.volume"),
+        ("storage.cleanup", "storage.delete"),
+        ("auth.type_password", "auth.password"),
+    ] {
+        reg.register(Box::new(CountingTool { name, action, applied: applied.clone() }));
+    }
+    let undo = FakeUndo::new();
+    let exec = Executor::new(policy, reg, Box::new(undo.clone()));
+    Fixture { exec, undo, applied }
+}
+
+fn call(tool: &str) -> ToolCall {
+    ToolCall { tool: tool.into(), args: json!({}) }
+}
+
+async fn pending_id(f: &Fixture) -> uuid::Uuid {
+    match f.exec.submit(call("storage.cleanup"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        _ => panic!("expected NeedsApproval"),
+    }
+}
+
+#[tokio::test]
+async fn just_does_it_runs_immediately() {
+    let f = fixture();
+    assert!(matches!(f.exec.submit(call("audio.set_volume"), false).await, Submit::Done(_)));
+    assert_eq!(f.applied.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn asks_first_waits_for_approval() {
+    let f = fixture();
+    assert!(matches!(
+        f.exec.submit(call("storage.cleanup"), false).await,
+        Submit::NeedsApproval { .. }
+    ));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn approve_takes_snapshot_then_applies() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.exec.approve(id).await.unwrap();
+    assert_eq!(f.undo.before_count.load(SeqCst), 1);
+    assert_eq!(f.applied.load(SeqCst), 1);
+    let h = f.exec.history();
+    assert_eq!(h.len(), 1);
+    assert!(h[0].snapshot.is_some());
+}
+
+#[tokio::test]
+async fn approve_twice_runs_once() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.exec.approve(id).await.unwrap();
+    assert!(matches!(f.exec.approve(id).await, Err(ExecError::UnknownApproval)));
+    assert_eq!(f.applied.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn decline_discards_the_request() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.exec.decline(id).await;
+    assert!(matches!(f.exec.approve(id).await, Err(ExecError::UnknownApproval)));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn expired_approval_does_not_run() {
+    let f = fixture();
+    let exec = f.exec.with_approval_ttl(Duration::from_millis(10));
+    let id = match exec.submit(call("storage.cleanup"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        _ => panic!(),
+    };
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(exec.approve(id).await.is_err());
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn snapshot_failure_blocks_action() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.undo.fail.store(true, SeqCst);
+    let err = f.exec.approve(id).await.unwrap_err();
+    assert!(matches!(err, ExecError::UndoUnavailable(_)));
+    assert!(err.to_string().contains("nothing was changed"));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn no_undo_path_refuses() {
+    let f = fixture();
+    f.undo.can.store(false, SeqCst);
+    match f.exec.submit(call("storage.cleanup"), false).await {
+        Submit::Refused(m) => assert!(m.contains("can't be undone")),
+        _ => panic!("expected Refused"),
+    }
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn off_and_user_only_refuse() {
+    let mut policy = Policy::defaults();
+    policy.set("audio.volume", Tier::Off).unwrap();
+    let f = fixture_with(policy);
+    assert!(matches!(f.exec.submit(call("audio.set_volume"), false).await, Submit::Refused(_)));
+    assert!(matches!(f.exec.submit(call("auth.type_password"), false).await, Submit::Refused(_)));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn unknown_tool_is_refused() {
+    let f = fixture();
+    assert!(matches!(f.exec.submit(call("rm"), false).await, Submit::Refused(_)));
+}
+
+#[tokio::test]
+async fn tainted_just_does_it_becomes_asks_first() {
+    let f = fixture();
+    assert!(matches!(
+        f.exec.submit(call("audio.set_volume"), true).await,
+        Submit::NeedsApproval { .. }
+    ));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn undo_last_restores() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.exec.approve(id).await.unwrap();
+    let msg = f.exec.undo_last().await.unwrap();
+    assert!(msg.starts_with("Put back"));
+    assert_eq!(f.undo.restore_count.load(SeqCst), 1);
+    // A second undo has nothing left to put back.
+    assert!(f.exec.undo_last().await.is_err());
+}

@@ -1,0 +1,209 @@
+//! The one place actions run: policy, approval, snapshot, apply, history.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::tier::{Policy, PolicyError, Tier};
+use crate::tool::{ActionPlan, Outcome, Registry, ToolCall};
+use crate::undo::{Snapshot, UndoStore};
+
+#[derive(Debug, Clone)]
+pub enum Submit {
+    Done(Outcome),
+    NeedsApproval { id: Uuid, plan: ActionPlan },
+    Refused(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExecError {
+    #[error("That request isn't waiting any more, so nothing was changed.")]
+    UnknownApproval,
+    #[error("That request ran out of time, so nothing was changed. Please ask again.")]
+    Expired,
+    #[error("I couldn't save a way to undo this first, so nothing was changed.")]
+    UndoUnavailable(String),
+    #[error("That action isn't allowed any more, so nothing was changed.")]
+    NotAllowed,
+    #[error("{0}")]
+    Tool(String),
+    #[error("There's nothing to put back.")]
+    NothingToUndo,
+    #[error("I couldn't put that back: {0}")]
+    UndoFailed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryEntry {
+    pub at: SystemTime,
+    pub summary: String,
+    pub snapshot: Option<Snapshot>,
+}
+
+struct Pending {
+    call: ToolCall,
+    plan: ActionPlan,
+    created: Instant,
+}
+
+pub struct Executor {
+    policy: Mutex<Policy>,
+    registry: Registry,
+    undo: Box<dyn UndoStore>,
+    pending: Mutex<HashMap<Uuid, Pending>>,
+    history: Mutex<Vec<HistoryEntry>>,
+    undone: Mutex<HashSet<String>>,
+    ttl: Duration,
+}
+
+impl Executor {
+    pub fn new(policy: Policy, registry: Registry, undo: Box<dyn UndoStore>) -> Self {
+        Executor {
+            policy: Mutex::new(policy),
+            registry,
+            undo,
+            pending: Mutex::new(HashMap::new()),
+            history: Mutex::new(Vec::new()),
+            undone: Mutex::new(HashSet::new()),
+            ttl: Duration::from_secs(10 * 60),
+        }
+    }
+
+    pub fn with_approval_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    pub fn tool_schemas(&self) -> Vec<Value> {
+        self.registry.schemas()
+    }
+
+    pub fn tiers(&self) -> Vec<(String, Tier)> {
+        self.policy.lock().unwrap().listing()
+    }
+
+    pub fn set_tier(&self, action: &str, tier: Tier) -> Result<String, PolicyError> {
+        let mut p = self.policy.lock().unwrap();
+        p.set(action, tier)?;
+        Ok(p.to_toml())
+    }
+
+    pub async fn submit(&self, call: ToolCall, tainted: bool) -> Submit {
+        let Some(tool) = self.registry.get(&call.tool) else {
+            return Submit::Refused("I don't know how to do that.".into());
+        };
+        let mut tier = self.policy.lock().unwrap().tier_for(tool.action());
+        match tier {
+            Tier::UserOnly => {
+                return Submit::Refused("That's something only you can do, so I won't.".into());
+            }
+            Tier::Off => {
+                return Submit::Refused("That's turned off in your settings.".into());
+            }
+            // Anything proposed after reading untrusted content needs a yes.
+            Tier::JustDoesIt if tainted => tier = Tier::AsksFirst,
+            _ => {}
+        }
+        let plan = match tool.plan(&call.args).await {
+            Ok(p) => p,
+            Err(e) => return Submit::Refused(e.to_string()),
+        };
+        if tier == Tier::JustDoesIt {
+            return match tool.apply(&plan, &call.args).await {
+                Ok(outcome) => {
+                    self.record(&plan, None);
+                    Submit::Done(outcome)
+                }
+                Err(e) => Submit::Refused(e.to_string()),
+            };
+        }
+        if !self.undo.can_undo(tool.action()) {
+            return Submit::Refused(
+                "I can't do that because it can't be undone on this computer, and I only make changes you can take back."
+                    .into(),
+            );
+        }
+        let id = Uuid::new_v4();
+        self.pending.lock().unwrap().insert(
+            id,
+            Pending { call, plan: plan.clone(), created: Instant::now() },
+        );
+        Submit::NeedsApproval { id, plan }
+    }
+
+    pub async fn approve(&self, id: Uuid) -> Result<Outcome, ExecError> {
+        // Remove first so a second approve can never run it again.
+        let pending = self
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .ok_or(ExecError::UnknownApproval)?;
+        if pending.created.elapsed() > self.ttl {
+            return Err(ExecError::Expired);
+        }
+        let tool = self.registry.get(&pending.call.tool).ok_or(ExecError::UnknownApproval)?;
+        let tier = self.policy.lock().unwrap().tier_for(tool.action());
+        if matches!(tier, Tier::Off | Tier::UserOnly) {
+            return Err(ExecError::NotAllowed);
+        }
+        let snapshot = self
+            .undo
+            .before(&pending.plan)
+            .await
+            .map_err(|e| ExecError::UndoUnavailable(e.to_string()))?;
+        match tool.apply(&pending.plan, &pending.call.args).await {
+            Ok(outcome) => {
+                self.record(&pending.plan, Some(snapshot));
+                Ok(outcome)
+            }
+            Err(e) => {
+                // Put things back as they were; the change didn't finish.
+                let _ = self.undo.restore(&snapshot).await;
+                Err(ExecError::Tool(e.to_string()))
+            }
+        }
+    }
+
+    pub async fn decline(&self, id: Uuid) {
+        self.pending.lock().unwrap().remove(&id);
+    }
+
+    pub async fn undo_last(&self) -> Result<String, ExecError> {
+        let (summary, snapshot) = {
+            let history = self.history.lock().unwrap();
+            let undone = self.undone.lock().unwrap();
+            history
+                .iter()
+                .rev()
+                .find_map(|h| {
+                    h.snapshot
+                        .as_ref()
+                        .filter(|s| !undone.contains(&s.id))
+                        .map(|s| (h.summary.clone(), s.clone()))
+                })
+                .ok_or(ExecError::NothingToUndo)?
+        };
+        self.undo
+            .restore(&snapshot)
+            .await
+            .map_err(|e| ExecError::UndoFailed(e.to_string()))?;
+        self.undone.lock().unwrap().insert(snapshot.id.clone());
+        Ok(format!("Put back: {summary}"))
+    }
+
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        self.history.lock().unwrap().clone()
+    }
+
+    fn record(&self, plan: &ActionPlan, snapshot: Option<Snapshot>) {
+        self.history.lock().unwrap().push(HistoryEntry {
+            at: SystemTime::now(),
+            summary: plan.summary.clone(),
+            snapshot,
+        });
+    }
+}
