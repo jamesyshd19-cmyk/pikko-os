@@ -114,7 +114,25 @@ No-App OS is a free, Linux-based desktop where you **ask, and the computer does 
 Files, Browser, Docs, Sheets, Slides, Photos, Music, Calculator, Notes, Camera, Messages and Settings. Proposal: wrap proven open-source apps where they exist (Firefox or Chromium, OnlyOffice) and build the simple ones in the shell's web stack.
 
 ### 5.6 Platform target
-*My call:* Ubuntu 26.04 LTS on x86_64 first, arm64 later. Minimum 8 GB RAM; no GPU required.
+Ubuntu 26.04 LTS on x86_64 first, arm64 later. **Minimum 8 GB RAM** (founder's decision); no GPU required.
+
+### 5.7 Memory budget: light on an 8 GB machine
+The founder wants a low-memory OS. The aim is to leave most of the 8 GB for the user's own apps and browser tabs.
+
+| Part | Budget (resident) | How |
+|---|---|---|
+| Base system + compositor + shell, at rest | ≤ 800 MB | Minimal Ubuntu without GNOME and its background services; one shell process; the menu bar, dock and control centre share one WebView instead of one each |
+| agentd (AI core) | ≤ 60 MB | Written in a compiled language (proposal: Rust); idle when not asked |
+| Local model | 0 MB idle, ≤ 2.5 GB while answering | Loaded on the first ask, unloaded after 60 s idle; a ~3B quantised model; simple commands ("brightness up") are matched without the model |
+| Each generated app | ≤ 80 MB visible, ~0 when hidden | All share one web runtime; hidden apps are suspended and their state saved |
+| Voice | 0 MB idle, ≤ 300 MB while listening | Speech model loaded only while the microphone is on |
+
+Supporting measures:
+- zram (compressed memory) on by default, plus systemd-oomd, so one runaway app can't freeze the machine;
+- the browser discards background tabs under memory pressure;
+- the Settings › About page shows memory use in plain words ("Browser is using most of your memory").
+
+A release is blocked if a fresh boot to an idle desktop uses more than 1 GB, measured on the reference 8 GB laptop.
 
 ## 6. Interface
 
