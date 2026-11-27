@@ -1,10 +1,8 @@
-# No-App OS
-
-*Working name. The final name is coming.*
+# Pikko OS
 
 **A free, open-source, Linux-based desktop where you ask and the computer does it.**
 
-Windows makes everyday people fight settings, installers, updates and file formats. No-App OS puts an AI in the dock. You say what you need:
+Windows makes everyday people fight settings, installers, updates and file formats. Pikko OS puts an AI in the dock. You say what you need:
 
 - "My Wi-Fi keeps dropping." It finds the cause and fixes it after you say OK.
 - "Free up space." It shows exactly what it will delete, takes a snapshot first, and can undo.
@@ -25,7 +23,7 @@ It still feels like a real operating system: wallpaper, windows, a dock, a contr
 
 **Design stage.** Nothing is installable yet.
 
-- Design: [`docs/design/2026-11-27-noapp-os-design.md`](docs/design/2026-11-27-noapp-os-design.md)
+- Design: [`docs/design/2026-11-27-pikko-os-design.md`](docs/design/2026-11-27-pikko-os-design.md)
 - Concept page: open [`prototype/concept.html`](prototype/concept.html) in a browser
 
 ## Roadmap

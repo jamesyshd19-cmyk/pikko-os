@@ -1,13 +1,13 @@
-# No-App OS: design
+# Pikko OS: design
 
 Status: draft for founder approval · 27 November 2026
-Working name: "No-App OS". The final name is still open (see Open questions).
+Name: **Pikko OS** (chosen 27 November 2026).
 
 ## 1. Why this exists
 
 Windows and Microsoft Office are hard to use and cost money. Everyday people end up fighting settings, installers, updates and file formats instead of getting things done.
 
-No-App OS is a free, Linux-based desktop where you **ask, and the computer does it**. The AI either runs the machine for you ("my Wi-Fi keeps dropping", "free up space") or makes what you need ("make 3 slides about my bakery", "track my monthly expenses"). Apps still exist, but you rarely have to find, install or learn one.
+Pikko OS is a free, Linux-based desktop where you **ask, and the computer does it**. The AI either runs the machine for you ("my Wi-Fi keeps dropping", "free up space") or makes what you need ("make 3 slides about my bakery", "track my monthly expenses"). Apps still exist, but you rarely have to find, install or learn one.
 
 ## 2. Who it is for
 
@@ -154,7 +154,7 @@ The prototype canvas (5 screens: Lock, Desktop, Control centre, Overview, Apps) 
 
 ## 7. Everything an operating system must do
 
-No-App OS is a complete OS, not an assistant bolted onto one. Every area below exists as a normal setting, so people who like menus still have them. Every area can also be changed by asking. The phase column refers to the roadmap (section 10).
+Pikko OS is a complete OS, not an assistant bolted onto one. Every area below exists as a normal setting, so people who like menus still have them. Every area can also be changed by asking. The phase column refers to the roadmap (section 10).
 
 ### 7.1 Personalisation
 
@@ -389,7 +389,7 @@ The installer is how people decide whether to switch, so it gets the same care a
 
 ### 8.4 From another Linux
 - **Ubuntu (and Ubuntu-based, such as Mint):**
-  - *Quick path:* `apt install noapp-desktop` adds No-App OS as a login session; files, apps and settings stay.
+  - *Quick path:* `apt install pikko-desktop` adds Pikko OS as a login session; files, apps and settings stay.
   - *Clean path:* the installer replaces the system and keeps the home folder.
 - **Other distributions (Fedora, Debian, Arch and others):** the installer detects them and offers:
   - *Install beside it*, or
@@ -407,7 +407,7 @@ The installer is how people decide whether to switch, so it gets the same care a
 1. **Checks first, all read-only.** Disk health (SMART), filesystem clean (Windows chkdsk state), BitLocker suspended, hibernation off, enough space.
 2. **The only risky step is the resize.** It is done with journalled tools before anything else is written; the bootloader is not touched yet.
 3. **Copying and set-up.** Each stage is recorded in a progress journal on the new partition. Stages are idempotent, so the installer can **resume** from where it stopped.
-4. **The bootloader is written last.** Windows Boot Manager is never removed; No-App OS adds its own entry and keeps a fallback.
+4. **The bootloader is written last.** Windows Boot Manager is never removed; Pikko OS adds its own entry and keeps a fallback.
 
 | Case | What happens |
 |---|---|
@@ -421,13 +421,13 @@ The installer is how people decide whether to switch, so it gets the same care a
 | Secure Boot or the TPM complains after install | Signed boot chain; recovery steps shown in plain words. |
 | Install fails for any other reason | Rolls back to the state before the risky step where possible, saves a log to the USB stick, and explains the next step. |
 
-**At the end:** "Restart into No-App OS. Remove the USB stick when the screen goes dark." On first boot, the files collected by the migration assistant are imported in the background, with progress shown and the computer usable meanwhile.
+**At the end:** "Restart into Pikko OS. Remove the USB stick when the screen goes dark." On first boot, the files collected by the migration assistant are imported in the background, with progress shown and the computer usable meanwhile.
 
 ### 8.6 Switching between operating systems
-- A themed start-up menu shows Windows (or the other Linux) and No-App OS, and remembers the last choice. A short timeout means a normal start needs no key press.
-- From No-App OS: "restart into Windows" (by asking, or Settings › Power) restarts once into Windows and comes back to No-App OS next time. This uses a one-time boot entry (UEFI BootNext or grub-reboot).
-- From Windows: the migration assistant can add a "Restart into No-App OS" shortcut.
-- Removing the old OS later is a guided, snapshot-protected step in Settings that gives its space back to No-App OS.
+- A themed start-up menu shows Windows (or the other Linux) and Pikko OS, and remembers the last choice. A short timeout means a normal start needs no key press.
+- From Pikko OS: "restart into Windows" (by asking, or Settings › Power) restarts once into Windows and comes back to Pikko OS next time. This uses a one-time boot entry (UEFI BootNext or grub-reboot).
+- From Windows: the migration assistant can add a "Restart into Pikko OS" shortcut.
+- Removing the old OS later is a guided, snapshot-protected step in Settings that gives its space back to Pikko OS.
 
 ### 8.7 Updates
 - **Default: automatic.** Updates download in the background and install overnight (1–5 AM, adjustable). They never interrupt work, and never force a restart while the user is active.
@@ -481,7 +481,7 @@ Installer engine: proposal **Calamares** (brandable, used by many distros, suppo
 | 4 | Own OS: branded ISO with hardware check, installer with resume and every hard case in 8.5, Windows migration assistant, A/B-style updates | USB installer + Windows assistant |
 
 ## 11. Open questions (founder)
-1. Final project name, and a trademark check on it.
+1. Trademark check on "Pikko", and registering the domain (pikko.dev or pikko.computer).
 2. Who uses the first version. If outside testers come before Phase 4, they need a ready-made install image and a way to send feedback much earlier.
 
 ## 12. Left to the builder
