@@ -1,6 +1,6 @@
 # Marketing
 
-## Trailer (60 s, 1920×1080, 30 fps)
+## Trailer (21 s, 1920×1080, 24 fps, motion blur)
 
 `trailer.html` is the whole trailer as one timed animation. Open it in a browser to watch it.
 
@@ -8,7 +8,7 @@ To render it to MP4 (needs Node, ffmpeg and Google Chrome):
 
 ```
 npm i puppeteer-core@23.11.1
-node render.js trailer.html pikko-trailer-60s.mp4 30 60000
+node render.js trailer.html pikko-trailer-21s.mp4 24 21000 8   # 8 blended sub-frames = motion blur
 ```
 
 Rendered videos are not committed. They are listed in `.gitignore`.

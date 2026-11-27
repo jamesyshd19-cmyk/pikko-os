@@ -2,45 +2,53 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@300;500;600;700;800&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: one fixed 1920x1080 stage, scaled to fit; every frame is a pure function of time t. */
+/* Layout: one fixed 1920x1080 stage scaled to fit. Every frame is a pure function of time t (seek), so it renders frame-exact. */
 :root{
-  --ink:#0B1520; --glass:rgba(10,20,30,.66); --fg:#EAF0F5; --muted:#C9D6E0;
-  --coral:#FF8A66; --sky:#9FD3FF; --peach:#FFE2BE;
+  --ink:#0B1520; --fg:#EAF0F5; --muted:#C9D6E0; --coral:#FF8A66; --sky:#9FD3FF; --peach:#FFE2BE;
   --f-display:"Sora",ui-sans-serif,system-ui,sans-serif;
   --f-body:"Inter",ui-sans-serif,system-ui,sans-serif;
   --f-mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
   color-scheme:dark;
 }
 html,body{height:100%}
-body{background:#05090D;color:var(--fg);font-family:var(--f-body);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));box-sizing:border-box;overflow:hidden}
+body{background:#000;color:var(--fg);font-family:var(--f-body);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));box-sizing:border-box;overflow:hidden}
 #frame{position:relative;width:min(100%, calc((100vh - 90px) * 16 / 9));aspect-ratio:16/9;max-width:100%}
-#stage{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:var(--ink)}
-.scene{position:absolute;inset:0;opacity:0}
-.wall{position:absolute;inset:0;background:linear-gradient(180deg,#0E2A3B 0%,#24505F 40%,#C98A72 74%,#F3C79C 100%)}
-.sun{position:absolute;left:1310px;top:620px;width:270px;height:270px;border-radius:50%;background:var(--peach);opacity:.85}
-.hills{position:absolute;inset:0;width:100%;height:100%}
-.glass{background:var(--glass);backdrop-filter:blur(28px) saturate(140%);-webkit-backdrop-filter:blur(28px) saturate(140%);border:1px solid rgba(255,255,255,.13)}
+#stage{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden;background:#000}
+.scene{position:absolute;inset:0;visibility:hidden;perspective:1700px;overflow:hidden}
+.cam{position:absolute;inset:0;transform-style:preserve-3d}
+.fx{position:absolute;inset:0;pointer-events:none}
+#vig{background:radial-gradient(ellipse 78% 72% at 50% 50%,transparent 52%,rgba(0,0,0,.62) 100%)}
+#grain{opacity:.09;mix-blend-mode:overlay;background-size:256px 256px}
+#flash{background:#fff;opacity:0}
+#black{background:#000;opacity:0}
+.bar{position:absolute;left:0;right:0;height:0;background:#000}
+#barT{top:0}#barB{bottom:0}
+.sweep{position:absolute;top:-20%;bottom:-20%;width:520px;background:linear-gradient(100deg,transparent 0%,rgba(255,236,214,0) 30%,rgba(255,236,214,.38) 50%,rgba(255,236,214,0) 70%,transparent 100%);mix-blend-mode:screen;opacity:0;pointer-events:none}
+.wp{position:absolute;inset:-6%}
+.wp .sky{position:absolute;inset:0;background:linear-gradient(180deg,#0E2A3B 0%,#24505F 40%,#C98A72 74%,#F3C79C 100%)}
+.wp .sun{position:absolute;left:62%;top:56%;width:15%;aspect-ratio:1;border-radius:50%;background:var(--peach);opacity:.88;box-shadow:0 0 160px 60px rgba(255,214,170,.35)}
+.wp svg{position:absolute;inset:0;width:100%;height:100%}
+.slam{position:absolute;left:0;right:0;text-align:center;font-family:var(--f-display);font-weight:800;letter-spacing:-.045em;line-height:1;text-wrap:balance}
+.glass{background:rgba(10,20,30,.66);backdrop-filter:blur(28px) saturate(140%);-webkit-backdrop-filter:blur(28px) saturate(140%);border:1px solid rgba(255,255,255,.14)}
+.pop{position:absolute;width:560px;background:#E9EDF1;color:#1B2530;border-radius:12px;box-shadow:0 40px 80px -20px rgba(0,0,0,.8);overflow:hidden;font-size:22px}
+.pop .pt{background:#C9D1D9;padding:11px 18px;font-size:17px;font-weight:600;display:flex;justify-content:space-between}
+.pop .pb{padding:20px 20px 22px;display:flex;flex-direction:column;gap:14px}
+.pop .pbtns{display:flex;gap:10px;justify-content:flex-end}
+.pop .pbtns span{background:#2F6FB3;color:#fff;padding:8px 18px;border-radius:7px;font-size:17px}
 .menubar{position:absolute;left:0;right:0;top:0;height:46px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:17px;border-width:0 0 1px 0}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sky);margin-right:8px}
-.dock{position:absolute;left:50%;bottom:36px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;border-radius:30px;padding:12px}
-.ask{display:flex;align-items:center;gap:14px;width:760px;background:rgba(255,255,255,.08);border-radius:20px;padding:6px 18px 6px 6px;font-size:24px;min-height:56px}
-.spark{width:54px;height:54px;border-radius:16px;background:var(--coral);display:flex;align-items:center;justify-content:center;flex:none}
-.tile{width:62px;height:62px;border-radius:18px;display:flex;align-items:center;justify-content:center}
-.caret{display:inline-block;width:3px;height:28px;background:var(--fg);vertical-align:-5px;margin-left:2px}
-.cap{position:absolute;left:0;right:0;text-align:center;font-family:var(--f-display);font-weight:700;letter-spacing:-.02em;text-wrap:balance}
-.win{position:absolute;border-radius:22px;overflow:hidden;box-shadow:0 50px 120px -30px rgba(0,0,0,.75)}
-.tbar{height:56px;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid rgba(255,255,255,.08);font-size:19px}
+.dock{position:absolute;left:50%;bottom:40px;margin-left:-560px;width:1120px;box-sizing:border-box;display:flex;align-items:center;gap:14px;border-radius:30px;padding:12px}
+.ask{display:flex;align-items:center;gap:14px;flex:1;background:rgba(255,255,255,.08);border-radius:20px;padding:6px 18px 6px 6px;font-size:26px;min-height:58px}
+.spark{width:56px;height:56px;border-radius:16px;background:var(--coral);display:flex;align-items:center;justify-content:center;flex:none}
+.tile{width:64px;height:64px;border-radius:18px;flex:none}
+.caret{display:inline-block;width:3px;height:30px;background:var(--fg);vertical-align:-6px;margin-left:2px}
+.win{position:absolute;border-radius:24px;overflow:hidden;box-shadow:0 60px 140px -30px rgba(0,0,0,.8)}
+.tbar{height:58px;display:flex;align-items:center;gap:12px;padding:0 22px;border-bottom:1px solid rgba(255,255,255,.08);font-size:20px}
 .tag{font-family:var(--f-mono);font-size:15px;padding:3px 10px;border-radius:7px}
 .tag.cloud{background:rgba(255,138,102,.16);color:#FFB59D}
 .tag.local{background:rgba(159,211,255,.16);color:var(--sky)}
-.slide{position:absolute;border-radius:12px;padding:26px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between}
-.pop{position:absolute;width:520px;background:#E9EDF1;color:#1B2530;border-radius:10px;box-shadow:0 30px 60px -20px rgba(0,0,0,.7);overflow:hidden;font-size:20px}
-.pop .pt{background:#C9D1D9;padding:10px 16px;font-size:16px;font-weight:600;display:flex;justify-content:space-between}
-.pop .pb{padding:18px 18px 20px;display:flex;flex-direction:column;gap:14px}
-.pop .pbtns{display:flex;gap:10px;justify-content:flex-end}
-.pop .pbtns span{background:#2F6FB3;color:#fff;padding:7px 16px;border-radius:6px;font-size:16px}
-.pop .pbtns span.g{background:#BFC8D1;color:#1B2530}
-.chip{display:inline-flex;align-items:center;gap:12px;padding:16px 26px;border-radius:999px;font-size:30px;font-weight:600}
+.slide{position:absolute;border-radius:14px;padding:28px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;backface-visibility:hidden}
+.chip{display:inline-flex;align-items:center;padding:16px 28px;border-radius:999px;font-size:30px;font-weight:600;white-space:nowrap}
+.app{position:absolute;width:150px;height:150px;border-radius:40px;display:flex;align-items:center;justify-content:center;font:700 30px var(--f-display);color:#fff;box-shadow:0 30px 60px -20px rgba(0,0,0,.7)}
 .mark{font-family:var(--f-display);font-weight:800;letter-spacing:-.05em;line-height:1}
 .controls{display:flex;gap:10px;align-items:center;font-size:14px;color:var(--muted)}
 .controls button{background:rgba(255,255,255,.08);color:var(--fg);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:8px 14px;font:500 14px var(--f-body);cursor:pointer;min-height:40px}
@@ -52,247 +60,297 @@ body.capture #frame{width:1920px;height:1080px}
 
 <div id="frame"><div id="stage">
 
-  <!-- S1: hook -->
-  <section class="scene" id="s1" style="background:#05090D">
-    <div class="cap" id="s1a" style="top:430px;font-size:84px">Your computer should work for you.</div>
-    <div class="cap" id="s1b" style="top:560px;font-size:52px;font-weight:500;color:var(--muted)">Not the other way round.</div>
-  </section>
-
-  <!-- S2: the pain -->
-  <section class="scene" id="s2" style="background:#121B24">
-    <div id="s2p">
-      <div class="pop" id="p1" style="left:180px;top:150px"><div class="pt"><span>Antivirus</span><span>×</span></div><div class="pb"><span>Your protection expires in 3 days. Renew for ₹1,499/year.</span><div class="pbtns"><span class="g">Remind me</span><span>Renew</span></div></div></div>
-      <div class="pop" id="p2" style="left:760px;top:110px"><div class="pt"><span>Office</span><span>×</span></div><div class="pb"><span>Your subscription has ended. Documents are now read-only.</span><div class="pbtns"><span>Buy now</span></div></div></div>
-      <div class="pop" id="p3" style="left:1260px;top:330px"><div class="pt"><span>Updates</span><span>×</span></div><div class="pb"><span>Your computer will restart in 10 minutes to install updates.</span><div class="pbtns"><span class="g">Postpone</span><span>Restart now</span></div></div></div>
-      <div class="pop" id="p4" style="left:320px;top:520px"><div class="pt"><span>System</span><span>×</span></div><div class="pb"><span>Low memory. Close programs to prevent information loss.</span><div class="pbtns"><span>OK</span></div></div></div>
-      <div class="pop" id="p5" style="left:880px;top:610px"><div class="pt"><span>Printer</span><span>×</span></div><div class="pb"><span>Driver not found. Download it from the manufacturer’s website.</span><div class="pbtns"><span>OK</span></div></div></div>
-      <div class="pop" id="p6" style="left:620px;top:360px"><div class="pt"><span>Storage</span><span>×</span></div><div class="pb"><span>Disk is 94% full.</span><div class="pbtns"><span>Clean up</span></div></div></div>
+  <section class="scene" id="A" style="background:#0D141B">
+    <div class="cam" id="Acam">
+      <div class="pop" id="Ap0" style="left:170px;top:140px"><div class="pt"><span>Antivirus</span><span>×</span></div><div class="pb"><span>Protection expires in 3 days. Renew for ₹1,499/year.</span><div class="pbtns"><span>Renew</span></div></div></div>
+      <div class="pop" id="Ap1" style="left:1180px;top:200px"><div class="pt"><span>Updates</span><span>×</span></div><div class="pb"><span>Your computer will restart in 10 minutes.</span><div class="pbtns"><span>Restart now</span></div></div></div>
+      <div class="pop" id="Ap2" style="left:640px;top:640px"><div class="pt"><span>Office</span><span>×</span></div><div class="pb"><span>Your subscription has ended. Documents are read-only.</span><div class="pbtns"><span>Subscribe</span></div></div></div>
     </div>
-    <div class="cap" id="s2c" style="top:930px;font-size:60px;color:#fff;text-shadow:0 4px 30px rgba(0,0,0,.8)">Sound familiar?</div>
+    <div class="slam" id="Aw0" style="top:450px;font-size:190px;color:#fff;text-shadow:0 10px 60px rgba(0,0,0,.7)">Renew.</div>
+    <div class="slam" id="Aw1" style="top:450px;font-size:190px;color:#fff;text-shadow:0 10px 60px rgba(0,0,0,.7)">Restart.</div>
+    <div class="slam" id="Aw2" style="top:450px;font-size:190px;color:#fff;text-shadow:0 10px 60px rgba(0,0,0,.7)">Subscribe.</div>
   </section>
 
-  <!-- S3: reveal -->
-  <section class="scene" id="s3">
-    <div class="wall"></div><div class="sun"></div>
-    <svg class="hills" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"><path d="M0 610 C 240 540 430 590 640 570 C 840 550 1000 500 1200 545 C 1320 570 1390 585 1440 575 L1440 900 L0 900 Z" fill="#3F5F6C"/><path d="M0 700 C 210 660 390 690 580 675 C 770 660 930 625 1130 665 C 1270 690 1370 705 1440 695 L1440 900 L0 900 Z" fill="#244451"/><path d="M0 790 C 260 760 520 780 770 770 C 1010 760 1230 752 1440 780 L1440 900 L0 900 Z" fill="#132C37"/></svg>
-    <div style="position:absolute;inset:0;background:rgba(5,12,18,.35)"></div>
-    <div id="s3m" style="position:absolute;left:0;right:0;top:300px;display:flex;justify-content:center;align-items:flex-start;gap:14px">
+  <section class="scene" id="B" style="background:#000">
+    <div class="slam" id="Bw" style="top:440px;font-size:220px">Enough.</div>
+  </section>
+
+  <section class="scene" id="C">
+    <div class="cam" id="Ccam">
+      <div class="wp" id="Cwp"></div>
+      <div style="position:absolute;inset:0;background:rgba(5,12,18,.28)"></div>
+    </div>
+    <div id="Cm" style="position:absolute;left:0;right:0;top:300px;display:flex;justify-content:center;align-items:flex-start;gap:16px">
+      <span class="mark" id="Cmt" style="font-size:270px">pikko</span>
+      <svg id="Cst" width="78" height="78" viewBox="0 0 24 24" style="margin-top:34px" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z" fill="#FF8A66"/></svg>
+    </div>
+    <div class="sweep" id="Csw" style="left:0"></div>
+    <div class="slam" id="Ct" style="top:650px;font-size:66px;font-weight:700"></div>
+  </section>
+
+  <section class="scene" id="D">
+    <div class="cam" id="Dcam" style="transform-origin:50% 88%">
+      <div class="wp" id="Dwp"></div>
+      <div class="menubar glass"><span style="display:flex;align-items:center;gap:10px"><span style="width:26px;height:26px;border-radius:8px;background:var(--coral)"></span><b style="font-family:var(--f-display)">Pikko</b></span><span style="font-family:var(--f-mono)">Fri 27 Nov  10:42</span><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sky);margin-right:8px"></span>AI on device · 82%</span></div>
+      <div class="win glass" id="Dw" style="left:360px;top:196px;width:1200px;height:640px;transform-style:preserve-3d">
+        <div class="tbar">Bakery slides <span class="tag cloud">made in 6 s</span></div>
+        <div style="position:relative;height:582px;transform-style:preserve-3d">
+          <div class="slide" id="Ds1" style="left:30px;top:34px;width:560px;height:315px;background:#FF8A66;color:#1A0E09"><span style="font-family:var(--f-display);font-weight:800;font-size:50px;line-height:1.05">Rise &amp; Crumb Bakery</span><span style="font-size:21px">Fresh every morning since 2019</span></div>
+          <div class="slide" id="Ds2" style="left:610px;top:34px;width:560px;height:315px;background:#F3F6F9;color:#14202B"><span style="font-family:var(--f-display);font-weight:700;font-size:42px">What we bake</span><span style="font-size:21px">Sourdough · Croissants · Custom cakes</span></div>
+          <div class="slide" id="Ds3" style="left:30px;top:369px;width:1140px;height:170px;background:#24505F;color:#fff;flex-direction:row;align-items:center"><span style="font-family:var(--f-display);font-weight:700;font-size:42px">Visit us</span><span style="font-size:22px">Open 7 am to 7 pm · Order ahead</span></div>
+        </div>
+      </div>
+      <div class="dock glass"><div class="ask" id="Dask"><span class="spark"><svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.3L20 10.5l-5.8 2.2L12 18l-2.2-5.3L4 10.5l5.8-2.2z" fill="none" stroke="#1A0E09" stroke-width="2"/></svg></span><span id="Dt"></span></div><span class="tile" style="background:#3559A8"></span><span class="tile" style="background:#2F6F86"></span><span class="tile" style="background:#4A6FC9"></span><span class="tile" style="background:#C79A55"></span></div>
+    </div>
+    <div class="slam" id="Dc" style="top:64px;font-size:88px;text-shadow:0 8px 50px rgba(0,0,0,.6)"></div>
+  </section>
+
+  <section class="scene" id="E">
+    <div class="cam" id="Ecam">
+      <div class="wp" id="Ewp"></div>
+      <div style="position:absolute;inset:0;background:rgba(5,12,18,.25)"></div>
+      <div class="glass" id="Ec" style="position:absolute;left:460px;top:300px;width:1000px;border-radius:30px;padding:40px 44px;display:flex;flex-direction:column;gap:20px;box-shadow:0 60px 140px -30px rgba(0,0,0,.8)">
+        <span class="tag local" style="align-self:flex-start;font-size:17px">handled on this device</span>
+        <span id="El1" style="font-family:var(--f-mono);font-size:25px;color:var(--muted)"></span>
+        <span id="El2" style="font-family:var(--f-display);font-size:40px;font-weight:700"></span>
+        <div style="display:flex;gap:16px;align-items:center;min-height:70px;position:relative">
+          <span id="Eb" style="position:relative;overflow:hidden;background:var(--coral);color:#1A0E09;font-weight:700;font-size:27px;padding:16px 34px;border-radius:16px">Fix it<span id="Erp" style="position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;background:rgba(255,255,255,.6)"></span></span>
+          <span id="Eu" style="margin-left:auto;font-size:25px;padding:12px 24px;border-radius:14px;border:1px solid rgba(255,255,255,.3)">Undo</span>
+        </div>
+      </div>
+    </div>
+    <div class="slam" id="Ecap" style="top:110px;font-size:92px;text-shadow:0 8px 50px rgba(0,0,0,.6)"></div>
+  </section>
+
+  <section class="scene" id="F" style="background:radial-gradient(ellipse 70% 60% at 50% 55%,#14283A 0%,#0A121A 70%)">
+    <div class="cam" id="Fcam" style="transform-style:preserve-3d">
+      <div class="app" id="Fa0" style="left:585px;top:560px;background:#4A6FC9">Docs</div>
+      <div class="app" id="Fa1" style="left:885px;top:560px;background:#3F8A68">Sheets</div>
+      <div class="app" id="Fa2" style="left:1185px;top:560px;background:#E9714F">Slides</div>
+      <div class="chip" id="Ff0" style="position:absolute;background:#26365A;color:#D6E0FF">.docx</div>
+      <div class="chip" id="Ff1" style="position:absolute;background:#21402F;color:#C7F0DA">.xlsx</div>
+      <div class="chip" id="Ff2" style="position:absolute;background:#4A2A20;color:#FFD3C4">.pptx</div>
+    </div>
+    <div class="slam" id="Fh" style="top:190px;font-size:126px">No Office subscription.</div>
+  </section>
+
+  <section class="scene" id="G" style="background:radial-gradient(ellipse 60% 60% at 50% 40%,#10303D 0%,#071118 72%)">
+    <div class="cam" id="Gcam">
+      <svg width="320" height="360" viewBox="0 0 24 27" style="position:absolute;left:800px;top:120px;filter:drop-shadow(0 0 40px rgba(159,211,255,.35))" aria-hidden="true"><path id="Gs" d="M12 1.5l9 3.4v7.1c0 6.1-3.9 10.9-9 12.5-5.1-1.6-9-6.4-9-12.5V4.9z" fill="none" stroke="#9FD3FF" stroke-width="1.1" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><path id="Gc" d="M8 13.2l2.8 2.8L16.4 10" fill="none" stroke="#FF8A66" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
+    </div>
+    <div class="sweep" id="Gsw"></div>
+    <div class="slam" id="Gh" style="top:560px;font-size:118px">No antivirus subscription.</div>
+    <div class="slam" id="Gsub" style="top:720px;font-size:34px;font-weight:500;letter-spacing:0;font-family:var(--f-body);color:var(--muted)">Sandboxed apps · Nightly security updates · Nothing changes without your OK</div>
+  </section>
+
+  <section class="scene" id="H" style="background:#0B1520">
+    <div class="cam" id="Hcam">
+      <svg width="560" height="560" viewBox="0 0 200 200" style="position:absolute;left:680px;top:260px;opacity:.9" aria-hidden="true"><circle cx="100" cy="100" r="86" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="8"/><circle id="Hg" cx="100" cy="100" r="86" fill="none" stroke="#9FD3FF" stroke-width="8" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" transform="rotate(-90 100 100)"/></svg>
+    </div>
+    <div class="slam" id="Hw0" style="top:440px;font-size:200px">Light.</div>
+    <div class="slam" id="Hw1" style="top:440px;font-size:190px">Open source.</div>
+    <div class="slam" id="Hw2" style="top:440px;font-size:220px;color:var(--coral)">Free.</div>
+    <div class="slam" id="Hn" style="top:900px;font-size:24px;font-weight:500;letter-spacing:.02em;font-family:var(--f-mono);color:rgba(255,255,255,.6)"></div>
+  </section>
+
+  <section class="scene" id="I">
+    <div class="cam" id="Icam">
+      <div class="wp" id="Iwp"></div>
+      <div style="position:absolute;inset:0;background:rgba(5,12,18,.4)"></div>
+    </div>
+    <div id="Im" style="position:absolute;left:0;right:0;top:270px;display:flex;justify-content:center;align-items:flex-start;gap:16px">
       <span class="mark" style="font-size:250px">pikko</span>
       <svg width="70" height="70" viewBox="0 0 24 24" style="margin-top:30px" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z" fill="#FF8A66"/></svg>
     </div>
-    <div class="cap" id="s3a" style="top:610px;font-size:58px;font-weight:600">The AI-native operating system.</div>
-    <div class="cap" id="s3b" style="top:700px;font-size:32px;font-weight:500;color:var(--muted);font-family:var(--f-body)">You ask. It does.</div>
+    <div class="sweep" id="Isw"></div>
+    <div class="slam" id="It" style="top:580px;font-size:76px;font-weight:700"></div>
+    <div class="slam" id="Is" style="top:700px;font-size:32px;font-weight:500;letter-spacing:0;font-family:var(--f-body);color:var(--muted)">AI-native · Light on memory · Open source · Free</div>
+    <div class="slam" id="Ip" style="top:870px;font-size:22px;font-weight:500;letter-spacing:.04em;font-family:var(--f-mono);color:rgba(255,255,255,.7)">Concept preview · Coming soon</div>
   </section>
 
-  <!-- S4 + S5 share a desktop -->
-  <section class="scene" id="s4">
-    <div class="wall"></div><div class="sun"></div>
-    <svg class="hills" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"><path d="M0 610 C 240 540 430 590 640 570 C 840 550 1000 500 1200 545 C 1320 570 1390 585 1440 575 L1440 900 L0 900 Z" fill="#3F5F6C"/><path d="M0 700 C 210 660 390 690 580 675 C 770 660 930 625 1130 665 C 1270 690 1370 705 1440 695 L1440 900 L0 900 Z" fill="#244451"/><path d="M0 790 C 260 760 520 780 770 770 C 1010 760 1230 752 1440 780 L1440 900 L0 900 Z" fill="#132C37"/></svg>
-    <div class="menubar glass"><span style="display:flex;align-items:center;gap:10px"><span style="width:26px;height:26px;border-radius:8px;background:var(--coral)"></span><b style="font-family:var(--f-display)">Pikko</b></span><span style="font-family:var(--f-mono)">Fri 27 Nov  10:42</span><span><span class="dot"></span>AI on device · Wi-Fi · 82%</span></div>
-
-    <div class="cap" id="capA" style="top:96px;font-size:62px;text-shadow:0 4px 30px rgba(0,0,0,.5)">Ask. It’s made.</div>
-    <div class="cap" id="capB" style="top:96px;font-size:62px;text-shadow:0 4px 30px rgba(0,0,0,.5)">It fixes your computer. It asks first.</div>
-
-    <div class="win glass" id="sw" style="left:380px;top:210px;width:1160px;height:600px">
-      <div class="tbar">Bakery slides <span class="tag cloud">made in 6 s</span></div>
-      <div style="position:relative;height:544px">
-        <div class="slide" id="sl1" style="left:30px;top:40px;width:540px;height:304px;background:#FF8A66;color:#1A0E09"><span style="font-family:var(--f-display);font-weight:800;font-size:46px;line-height:1.05">Rise &amp; Crumb Bakery</span><span style="font-size:20px">Fresh every morning since 2019</span></div>
-        <div class="slide" id="sl2" style="left:590px;top:40px;width:540px;height:304px;background:#F3F6F9;color:#14202B"><span style="font-family:var(--f-display);font-weight:700;font-size:38px">What we bake</span><span style="font-size:20px">Sourdough · Croissants · Custom cakes</span></div>
-        <div class="slide" id="sl3" style="left:30px;top:364px;width:1100px;height:150px;background:#24505F;color:#fff;flex-direction:row;align-items:center"><span style="font-family:var(--f-display);font-weight:700;font-size:38px">Visit us</span><span style="font-size:20px">Open 7 am to 7 pm · Order ahead</span></div>
-      </div>
-    </div>
-
-    <div class="glass" id="wf" style="position:absolute;left:510px;top:215px;width:900px;border-radius:26px;padding:34px 38px;display:flex;flex-direction:column;gap:18px;box-shadow:0 50px 120px -30px rgba(0,0,0,.75)">
-      <span class="tag local" style="align-self:flex-start">handled on this device</span>
-      <span id="wf1" style="font-family:var(--f-mono);font-size:22px;color:var(--muted)"></span>
-      <span id="wf2" style="font-family:var(--f-mono);font-size:22px;color:var(--muted)"></span>
-      <span id="wf3" style="font-family:var(--f-display);font-size:34px;font-weight:600"></span>
-      <div style="display:flex;gap:14px;align-items:center;min-height:62px">
-        <span id="wfb" style="background:var(--coral);color:#1A0E09;font-weight:700;font-size:24px;padding:14px 30px;border-radius:14px">Fix it</span>
-        <span id="wfd" style="font-size:26px;color:var(--sky);font-weight:600">Fixed. A snapshot was saved.</span>
-        <span id="wfu" style="margin-left:auto;font-size:22px;padding:10px 20px;border-radius:12px;border:1px solid rgba(255,255,255,.25)">Undo</span>
-      </div>
-    </div>
-
-    <div class="dock glass">
-      <div class="ask"><span class="spark"><svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.3L20 10.5l-5.8 2.2L12 18l-2.2-5.3L4 10.5l5.8-2.2z" fill="none" stroke="#1A0E09" stroke-width="2"/></svg></span><span id="askt" style="color:var(--fg)"></span></div>
-      <span class="tile" style="background:#3559A8"></span><span class="tile" style="background:#2F6F86"></span><span class="tile" style="background:#4A6FC9"></span><span class="tile" style="background:#C79A55"></span><span class="tile" style="background:#56616D"></span>
-    </div>
-  </section>
-
-  <!-- S6: Office -->
-  <section class="scene" id="s6" style="background:#0B1520">
-    <div class="cap" id="s6a" style="top:150px;font-size:110px">No Office subscription.</div>
-    <div class="cap" id="s6b" style="top:300px;font-size:40px;font-weight:500;color:var(--muted);font-family:var(--f-body)">Your Word, Excel and PowerPoint files just open.</div>
-    <div id="f1" class="chip" style="position:absolute;top:520px;background:rgba(74,111,201,.22);color:#C9D7FF">Leave letter.docx</div>
-    <div id="f2" class="chip" style="position:absolute;top:650px;background:rgba(63,138,104,.24);color:#C7F0DA">Shop sales.xlsx</div>
-    <div id="f3" class="chip" style="position:absolute;top:780px;background:rgba(233,113,79,.24);color:#FFD3C4">Diwali plan.pptx</div>
-    <div id="a1" class="tile" style="position:absolute;left:1480px;top:500px;width:110px;height:110px;border-radius:30px;background:#4A6FC9;font:700 26px var(--f-display);color:#fff">Docs</div>
-    <div id="a2" class="tile" style="position:absolute;left:1480px;top:630px;width:110px;height:110px;border-radius:30px;background:#3F8A68;font:700 24px var(--f-display);color:#fff">Sheets</div>
-    <div id="a3" class="tile" style="position:absolute;left:1480px;top:760px;width:110px;height:110px;border-radius:30px;background:#E9714F;font:700 24px var(--f-display);color:#fff">Slides</div>
-  </section>
-
-  <!-- S7: security -->
-  <section class="scene" id="s7" style="background:#0A1A22">
-    <svg id="sh" width="300" height="340" viewBox="0 0 24 27" style="position:absolute;left:810px;top:110px" aria-hidden="true"><path id="shp" d="M12 1.5l9 3.4v7.1c0 6.1-3.9 10.9-9 12.5-5.1-1.6-9-6.4-9-12.5V4.9z" fill="none" stroke="#9FD3FF" stroke-width="1.1" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><path id="shc" d="M8 13.2l2.8 2.8L16.4 10" fill="none" stroke="#FF8A66" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
-    <div class="cap" id="s7a" style="top:500px;font-size:104px">No antivirus subscription.</div>
-    <div id="s7b" style="position:absolute;left:0;right:0;top:680px;display:flex;justify-content:center;gap:22px">
-      <span class="chip" id="b1" style="background:rgba(159,211,255,.14);color:var(--sky)">Apps run sandboxed</span>
-      <span class="chip" id="b2" style="background:rgba(159,211,255,.14);color:var(--sky)">Security updates every night</span>
-      <span class="chip" id="b3" style="background:rgba(255,138,102,.16);color:#FFB59D">Nothing changes without your OK</span>
-    </div>
-  </section>
-
-  <!-- S8: memory -->
-  <section class="scene" id="s8" style="background:#0B1520">
-    <div class="cap" id="s8a" style="top:180px;font-size:120px">Light on memory.</div>
-    <div class="cap" id="s8b" style="top:340px;font-size:40px;font-weight:500;color:var(--muted);font-family:var(--f-body)">Fast on the laptop you already have.</div>
-    <div style="position:absolute;left:360px;width:1200px;top:520px;display:flex;flex-direction:column;gap:18px">
-      <div style="display:flex;justify-content:space-between;font-size:30px;font-variant-numeric:tabular-nums"><span>Memory used at rest</span><span><b id="mem" style="font-family:var(--f-display);font-size:44px">0.0</b> GB of 8 GB</span></div>
-      <div style="height:34px;border-radius:17px;background:rgba(255,255,255,.1)"><div id="membar" style="height:34px;border-radius:17px;background:var(--sky);width:0"></div></div>
-      <div style="display:flex;justify-content:space-between;font-size:24px;color:var(--muted)"><span>The AI loads only when you ask, and runs on your device</span><span style="font-family:var(--f-mono);font-size:18px">design target</span></div>
-    </div>
-  </section>
-
-  <!-- S9: open source -->
-  <section class="scene" id="s9" style="background:#101B25">
-    <div class="cap" id="s9a" style="top:250px;font-size:120px">Completely open source.</div>
-    <div class="cap" id="s9l" style="top:420px;font-size:30px;font-weight:500;font-family:var(--f-mono);color:var(--muted)">Apache-2.0 · Built in the open · Free forever</div>
-    <div style="position:absolute;left:0;right:0;top:580px;display:flex;justify-content:center;gap:24px">
-      <span class="chip" id="c1" style="background:rgba(255,255,255,.08)">No subscriptions</span>
-      <span class="chip" id="c2" style="background:rgba(255,255,255,.08)">No ads</span>
-      <span class="chip" id="c3" style="background:rgba(255,255,255,.08)">No selling your data</span>
-    </div>
-  </section>
-
-  <!-- S10: end card -->
-  <section class="scene" id="s10">
-    <div class="wall"></div><div class="sun"></div>
-    <svg class="hills" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"><path d="M0 610 C 240 540 430 590 640 570 C 840 550 1000 500 1200 545 C 1320 570 1390 585 1440 575 L1440 900 L0 900 Z" fill="#3F5F6C"/><path d="M0 700 C 210 660 390 690 580 675 C 770 660 930 625 1130 665 C 1270 690 1370 705 1440 695 L1440 900 L0 900 Z" fill="#244451"/><path d="M0 790 C 260 760 520 780 770 770 C 1010 760 1230 752 1440 780 L1440 900 L0 900 Z" fill="#132C37"/></svg>
-    <div style="position:absolute;inset:0;background:rgba(5,12,18,.42)"></div>
-    <div id="s10m" style="position:absolute;left:0;right:0;top:270px;display:flex;justify-content:center;align-items:flex-start;gap:14px">
-      <span class="mark" style="font-size:230px">pikko</span>
-      <svg width="64" height="64" viewBox="0 0 24 24" style="margin-top:28px" aria-hidden="true"><path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z" fill="#FF8A66"/></svg>
-    </div>
-    <div class="cap" id="s10a" style="top:560px;font-size:64px">You ask. It does.</div>
-    <div class="cap" id="s10b" style="top:670px;font-size:32px;font-weight:500;color:var(--muted);font-family:var(--f-body)">AI-native · Light on memory · Open source · Free</div>
-    <div class="cap" id="s10c" style="top:960px;font-size:22px;font-weight:500;color:rgba(255,255,255,.7);font-family:var(--f-mono)">Concept preview · Coming soon</div>
-  </section>
-
+  <div class="fx" id="grain"></div>
+  <div class="fx" id="vig"></div>
+  <div class="bar" id="barT"></div><div class="bar" id="barB"></div>
+  <div class="fx" id="flash"></div>
+  <div class="fx" id="black"></div>
 </div></div>
-<div class="controls"><button id="replay" type="button">Replay</button><span id="clock">0:00 / 1:00</span></div>
+<div class="controls"><button id="replay" type="button">Replay</button><span id="clock">0:00 / 0:21</span></div>
 
 <script>
-const DUR = 60000;
+const DUR = 21000;
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-const eo = (x) => 1 - Math.pow(1 - x, 3);            // ease out
-const eio = (x) => x < .5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2;
+const eo = (x) => 1 - Math.pow(1 - x, 3);
+const eo5 = (x) => 1 - Math.pow(1 - x, 5);
+const eio = (x) => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const lin = (x) => x;
 const p = (t, a, b, f) => (f || eo)(clamp((t - a) / (b - a), 0, 1));
 const css = (el, o) => { for (const k in o) el.style[k] = o[k]; };
-// scene opacity with 500 ms cross-fades
-const win = (t, a, b, fi, fo) => Math.min(fi === 0 ? (t >= a ? 1 : 0) : p(t, a, a + (fi || 500), eio), b >= DUR ? 1 : 1 - p(t, b - (fo || 500), b, eio));
-const rise = (el, t, a, d, dist) => { const k = p(t, a, a + (d || 700)); css(el, { opacity: k, transform: 'translateY(' + ((1 - k) * (dist || 40)) + 'px)' }); };
-const typeText = (el, s, t, a, cps) => { const n = clamp(Math.floor((t - a) / 1000 * (cps || 22)), 0, s.length); const blink = Math.floor(t / 450) % 2 === 0; el.innerHTML = ''; el.textContent = s.slice(0, n); if (n < s.length || blink) { const c = document.createElement('span'); c.className = 'caret'; el.appendChild(c); } };
+
+const WP = '<div class="sky"></div><div class="sun"></div>' +
+  '<svg class="h1" viewBox="0 0 1440 900" preserveAspectRatio="none"><path d="M0 610 C 240 540 430 590 640 570 C 840 550 1000 500 1200 545 C 1320 570 1390 585 1440 575 L1440 900 L0 900 Z" fill="#3F5F6C"/></svg>' +
+  '<svg class="h2" viewBox="0 0 1440 900" preserveAspectRatio="none"><path d="M0 700 C 210 660 390 690 580 675 C 770 660 930 625 1130 665 C 1270 690 1370 705 1440 695 L1440 900 L0 900 Z" fill="#244451"/></svg>' +
+  '<svg class="h3" viewBox="0 0 1440 900" preserveAspectRatio="none"><path d="M0 790 C 260 760 520 780 770 770 C 1010 760 1230 752 1440 780 L1440 900 L0 900 Z" fill="#132C37"/></svg>';
+document.querySelectorAll('.wp').forEach((el) => { el.innerHTML = WP; });
+const parallax = (wp, k, depth) => {
+  const d = depth || 1;
+  wp.querySelector('.sun').style.transform = 'translateY(' + (1 - k) * 160 * d + 'px)';
+  wp.querySelector('.h1').style.transform = 'translateY(' + (1 - k) * 30 * d + 'px)';
+  wp.querySelector('.h2').style.transform = 'translateY(' + (1 - k) * 70 * d + 'px) scale(' + (1 + 0.04 * (1 - k) * d) + ')';
+  wp.querySelector('.h3').style.transform = 'translateY(' + (1 - k) * 130 * d + 'px) scale(' + (1 + 0.08 * (1 - k) * d) + ')';
+};
+
+const words = (el, text) => { el.innerHTML = ''; return text.split(' ').map((w, i, a) => { const s = document.createElement('span'); s.textContent = w + (i < a.length - 1 ? ' ' : ''); s.style.display = 'inline-block'; el.appendChild(s); return s; }); };
+const Ct = words($('Ct'), 'The AI-native operating system.');
+const It = words($('It'), 'You ask. It does.');
+const revealWords = (arr, t, a, gap, dur) => arr.forEach((s, i) => { const k = p(t, a + i * gap, a + i * gap + (dur || 420), eo5); css(s, { opacity: k, transform: 'translateY(' + (1 - k) * 34 + 'px)', filter: 'blur(' + (1 - k) * 10 + 'px)' }); });
+
+const slam = (el, t, a, b) => {
+  const on = t >= a && t < b; el.style.visibility = on ? 'visible' : 'hidden'; if (!on) return;
+  const k = p(t, a, a + 200, eo5), out = p(t, b - 90, b);
+  css(el, { opacity: 1 - out, transform: 'scale(' + (1.35 - 0.35 * k + 0.04 * p(t, a + 200, b, lin)) + ')', filter: 'blur(' + ((1 - k) * 14) + 'px)' });
+};
+const typeText = (el, s, t, a, cps) => { const n = clamp(Math.floor((t - a) / 1000 * cps), 0, s.length); el.textContent = s.slice(0, n); if (n < s.length || Math.floor(t / 420) % 2 === 0) { const c = document.createElement('span'); c.className = 'caret'; el.appendChild(c); } };
+const sweep = (el, t, a, b) => { const k = p(t, a, b, eio); css(el, { opacity: t > a && t < b ? 1 : 0, transform: 'translateX(' + (-600 + k * 2700) + 'px) skewX(-12deg)' }); };
+
+(function () {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d'); const img = x.createImageData(256, 256);
+  let s = 1234567; const r = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; };
+  for (let i = 0; i < img.data.length; i += 4) { const v = r() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+  x.putImageData(img, 0, 0); $('grain').style.backgroundImage = 'url(' + c.toDataURL() + ')';
+})();
+
+const SCENES = [['A', 0, 2200], ['B', 2200, 3200], ['C', 3200, 6400], ['D', 6400, 9000], ['E', 9000, 11600], ['F', 11600, 13400], ['G', 13400, 15000], ['H', 15000, 17200], ['I', 17200, DUR]];
+const CUTS = [700, 1400, 2200, 3200, 6400, 9000, 11600, 13400, 15000, 15700, 16400, 17200];
 
 function seek(t) {
-  // S1 0–4.6s
-  $('s1').style.opacity = win(t, 0, 4600, 0, 500);
-  rise($('s1a'), t, 300, 900); rise($('s1b'), t, 1700, 900);
+  SCENES.forEach(([id, a, b]) => { $(id).style.visibility = t >= a && t < b ? 'visible' : 'hidden'; });
 
-  // S2 4.6–10.2s
-  $('s2').style.opacity = win(t, 4600, 10200, 300, 600);
-  ['p1','p2','p3','p4','p5','p6'].forEach((id, i) => {
-    const a = 4900 + i * 520, k = p(t, a, a + 260);
-    const rot = [-3, 2, -1.5, 2.5, -2, 1][i];
-    css($(id), { opacity: k, transform: 'scale(' + (0.7 + 0.3 * k) + ') rotate(' + rot * k + 'deg)' });
-  });
-  const shake = t > 8000 && t < 9400 ? Math.sin(t / 22) * 6 * (1 - p(t, 8000, 9400)) : 0;
-  const blur = p(t, 9300, 10100) * 18;
-  css($('s2p'), { transform: 'translateX(' + shake + 'px)', filter: 'blur(' + blur + 'px)' });
-  rise($('s2c'), t, 8200, 600);
+  if (t < 2200) {
+    const sh = 1 - p(t, 0, 2200, lin) * .3;
+    css($('Acam'), { transform: 'translate(' + Math.sin(t / 37) * 7 * sh + 'px,' + Math.cos(t / 29) * 5 * sh + 'px) scale(' + (1 + 0.08 * p(t, 0, 2200, lin)) + ') rotateZ(' + Math.sin(t / 90) * 0.6 + 'deg)' });
+    [0, 1, 2].forEach((i) => {
+      const a = i * 700, k = p(t, a, a + 180, eo5), fly = p(t, 1900, 2200, (x) => x * x);
+      const dir = [[-1, -0.6], [1, -0.4], [0.2, 1]][i];
+      css($('Ap' + i), { opacity: k * (1 - fly), transform: 'translate3d(' + dir[0] * fly * 900 + 'px,' + dir[1] * fly * 700 + 'px,' + (fly * 500 - (1 - k) * 600) + 'px) rotateZ(' + [-4, 3, -2][i] * k + 'deg) rotateX(' + (1 - k) * 40 + 'deg)', filter: 'blur(' + fly * 16 + 'px)' });
+      slam($('Aw' + i), t, a, a + 700);
+    });
+  }
+  slam($('Bw'), t, 2200, 3200);
 
-  // S3 10.2–15.4s
-  $('s3').style.opacity = win(t, 10200, 15400, 700, 600);
-  const m = p(t, 10600, 11800);
-  css($('s3m'), { opacity: m, transform: 'scale(' + (0.85 + 0.15 * m) + ')' });
-  rise($('s3a'), t, 11900, 800); rise($('s3b'), t, 12800, 800);
+  if (t >= 3200 && t < 6400) {
+    const k = p(t, 3200, 6400, eo);
+    css($('Ccam'), { transform: 'scale(' + (1.22 - 0.22 * k) + ') translateY(' + (1 - k) * 40 + 'px)' });
+    parallax($('Cwp'), k, 1.2);
+    const m = p(t, 3500, 4700, eo5);
+    css($('Cm'), { opacity: m, transform: 'scale(' + (1.12 - 0.12 * m) + ')', filter: 'blur(' + (1 - m) * 26 + 'px)' });
+    $('Cmt').style.letterSpacing = (0.06 * (1 - m) - 0.05) + 'em';
+    css($('Cst'), { transform: 'rotate(' + (1 - m) * -120 + 'deg) scale(' + (0.4 + 0.6 * m) + ')' });
+    revealWords(Ct, t, 4700, 95);
+    sweep($('Csw'), t, 5000, 5900);
+  }
 
-  // S4+S5 desktop 15.4–30.6s
-  $('s4').style.opacity = win(t, 15400, 30600, 600, 600);
-  const askA = 'Make 3 slides about my bakery', askB = 'My Wi-Fi keeps dropping';
-  if (t < 22800) typeText($('askt'), askA, t, 16200, 20); else typeText($('askt'), askB, t, 23200, 20);
-  const capA = win(t, 15900, 22800, 600, 400); $('capA').style.opacity = capA; $('capA').style.transform = 'translateY(' + (1 - p(t, 15900, 16600)) * 30 + 'px)';
-  const capB = win(t, 23000, 30600, 600, 400); $('capB').style.opacity = capB; $('capB').style.transform = 'translateY(' + (1 - p(t, 23000, 23700)) * 30 + 'px)';
-  const sw = win(t, 18000, 22900, 600, 400), swk = p(t, 18000, 18800);
-  css($('sw'), { opacity: sw, transform: 'translateY(' + (1 - swk) * 60 + 'px) scale(' + (0.94 + 0.06 * swk) + ')' });
-  [['sl1', 18700], ['sl2', 19300], ['sl3', 19900]].forEach(([id, a]) => { const k = p(t, a, a + 600); css($(id), { opacity: k, transform: 'translateY(' + (1 - k) * 40 + 'px)' }); });
-  const wf = win(t, 24600, 30600, 500, 500), wfk = p(t, 24600, 25300);
-  css($('wf'), { opacity: wf, transform: 'translateY(' + (1 - wfk) * -40 + 'px)' });
-  typeText($('wf1'), 'Signal on “Home” is weak on the 2.4 GHz band.', t, 25200, 48); if (t < 25200) $('wf1').textContent = '';
-  typeText($('wf2'), '“Home-5G” from the same router is stronger here.', t, 26300, 48); if (t < 26300) $('wf2').textContent = '';
-  const done = t >= 28600;
-  $('wf3').textContent = t < 27300 ? '' : (done ? 'You’re on Home-5G. Fixed.' : 'Switch to Home-5G? A snapshot comes first.');
-  $('wf3').style.opacity = p(t, 27300, 27700);
-  const press = t > 28100 && t < 28600 ? 0.92 : 1;
-  css($('wfb'), { opacity: done ? 0 : p(t, 27500, 27900), transform: 'scale(' + press + ')', display: done ? 'none' : 'inline-block' });
-  css($('wfd'), { opacity: p(t, 28600, 29000), display: done ? 'inline' : 'none' });
-  css($('wfu'), { opacity: p(t, 28900, 29300), display: done ? 'inline' : 'none' });
+  if (t >= 6400 && t < 9000) {
+    const lt = t - 6400, k = p(lt, 700, 1700, eio);
+    css($('Dcam'), { transform: 'scale(' + (2.0 - 1.0 * k) + ') rotateX(' + 14 * (1 - k) + 'deg) translateY(' + (1 - k) * -40 + 'px)' });
+    parallax($('Dwp'), 1, 1);
+    typeText($('Dt'), 'Make 3 slides about my bakery', t, 6450, 46);
+    const glow = p(lt, 650, 760) * (1 - p(lt, 760, 1100));
+    $('Dask').style.boxShadow = '0 0 0 ' + (3 * glow) + 'px rgba(255,138,102,.9), 0 0 ' + (50 * glow) + 'px rgba(255,138,102,' + (0.6 * glow) + ')';
+    const w = p(lt, 800, 1400, eo5);
+    css($('Dw'), { opacity: w, transform: 'translateZ(' + (1 - w) * -500 + 'px) rotateX(' + (1 - w) * 18 + 'deg)' });
+    [['Ds1', 1000], ['Ds2', 1130], ['Ds3', 1260]].forEach(([id, a]) => { const s = p(lt, a, a + 500, eo5); css($(id), { opacity: s, transform: 'translateZ(' + (1 - s) * 400 + 'px) rotateY(' + (1 - s) * -40 + 'deg)' }); });
+    $('Dc').textContent = lt < 1700 ? '' : (lt < 2100 ? 'Just ask.' : 'It’s made.');
+    const ck = lt < 2100 ? p(lt, 1700, 1880, eo5) : p(lt, 2100, 2280, eo5);
+    css($('Dc'), { transform: 'scale(' + (1.3 - 0.3 * ck) + ')', filter: 'blur(' + (1 - ck) * 12 + 'px)', opacity: ck });
+  }
 
-  // S6 Office 30.6–37.4s
-  $('s6').style.opacity = win(t, 30600, 37400, 500, 500);
-  rise($('s6a'), t, 30800, 700); rise($('s6b'), t, 31500, 700);
-  [['f1', 'a1', 32200], ['f2', 'a2', 32800], ['f3', 'a3', 33400]].forEach(([f, a, s]) => {
-    const k = p(t, s, s + 1500, eio), x = 300 + k * 1000;
-    css($(f), { left: x + 'px', opacity: p(t, s, s + 300) * (1 - p(t, s + 1300, s + 1500)), transform: 'scale(' + (1 - 0.3 * k) + ')' });
-    const pulse = p(t, s + 1300, s + 1500) * (1 - p(t, s + 1500, s + 1900));
-    css($(a), { opacity: p(t, 31800, 32300), transform: 'scale(' + (1 + 0.15 * pulse) + ')' });
-  });
+  if (t >= 9000 && t < 11600) {
+    const lt = t - 9000, wi = p(lt, 0, 260, eo5), dr = p(lt, 0, 2600, lin);
+    css($('Ecam'), { transform: 'translateX(' + (1 - wi) * 900 + 'px) scale(' + (1.12 - 0.08 * dr) + ') rotateY(' + (-7 + 4 * dr) + 'deg)', filter: 'blur(' + (1 - wi) * 22 + 'px)' });
+    parallax($('Ewp'), 1, 1);
+    typeText($('El1'), 'Wi-Fi drops: weak signal on 2.4 GHz.', t, 9250, 70);
+    $('El2').textContent = lt < 950 ? '' : (lt < 1650 ? 'Switch to Home-5G?' : 'Fixed. Snapshot saved.');
+    css($('El2'), { opacity: p(lt, 950, 1150), color: lt < 1650 ? '#EAF0F5' : '#9FD3FF' });
+    const press = lt > 1450 && lt < 1650 ? 0.9 : 1;
+    css($('Eb'), { opacity: lt < 1650 ? p(lt, 1050, 1250) : 0, transform: 'scale(' + press + ')' });
+    const rp = p(lt, 1500, 1800, eo);
+    css($('Erp'), { opacity: (1 - rp) * (lt > 1500 ? 1 : 0), transform: 'scale(' + rp * 14 + ')' });
+    css($('Eu'), { opacity: p(lt, 1750, 1950) });
+    $('Ecap').textContent = lt < 250 ? '' : (lt < 1300 ? 'It fixes your computer.' : 'It asks first.');
+    const ck = lt < 1300 ? p(lt, 250, 430, eo5) : p(lt, 1300, 1480, eo5);
+    css($('Ecap'), { transform: 'scale(' + (1.3 - 0.3 * ck) + ')', filter: 'blur(' + (1 - ck) * 12 + 'px)', opacity: ck });
+  }
 
-  // S7 security 37.4–43.8s
-  $('s7').style.opacity = win(t, 37400, 43800, 500, 500);
-  $('shp').style.strokeDashoffset = 100 - 100 * p(t, 37600, 39200, eio);
-  $('shc').style.strokeDashoffset = 100 - 100 * p(t, 39000, 39800, eio);
-  rise($('s7a'), t, 38600, 700);
-  rise($('b1'), t, 40200, 500); rise($('b2'), t, 40800, 500); rise($('b3'), t, 41400, 500);
+  if (t >= 11600 && t < 13400) {
+    const lt = t - 11600, orb = p(lt, 0, 1800, lin);
+    css($('Fcam'), { transform: 'rotateY(' + (14 - 22 * orb) + 'deg) rotateX(6deg) translateZ(' + orb * 120 + 'px)' });
+    slam($('Fh'), t, 11600, 13400);
+    [0, 1, 2].forEach((i) => {
+      const a = 120 + i * 90, k = p(lt, a, a + 420, eo5);
+      css($('Fa' + i), { opacity: k, transform: 'translateZ(' + (1 - k) * -900 + 'px) rotateX(' + (1 - k) * 70 + 'deg)' });
+      const fa = 600 + i * 160, f = p(lt, fa, fa + 520, eio);
+      const sx = [-260, 960, 2180][i], sy = [1180, 1220, 1180][i], ex = [585, 885, 1185][i] + 22, ey = 600;
+      css($('Ff' + i), { left: (sx + (ex - sx) * f) + 'px', top: (sy + (ey - sy) * f) + 'px', opacity: p(lt, fa, fa + 120) * (1 - p(lt, fa + 440, fa + 520)), transform: 'scale(' + (1.2 - 0.6 * f) + ') rotateZ(' + (1 - f) * [-18, 0, 18][i] + 'deg)' });
+      const pulse = p(lt, fa + 450, fa + 560) * (1 - p(lt, fa + 560, fa + 800));
+      $('Fa' + i).style.boxShadow = '0 30px 60px -20px rgba(0,0,0,.7), 0 0 ' + 80 * pulse + 'px rgba(255,255,255,' + 0.5 * pulse + ')';
+    });
+  }
 
-  // S8 memory 43.8–49.6s
-  $('s8').style.opacity = win(t, 43800, 49600, 500, 500);
-  rise($('s8a'), t, 44000, 700); rise($('s8b'), t, 44700, 700);
-  const mk = p(t, 45400, 47400);
-  $('mem').textContent = (0.9 * mk).toFixed(1);
-  $('membar').style.width = (0.9 / 8 * 100 * mk) + '%';
+  if (t >= 13400 && t < 15000) {
+    const lt = t - 13400;
+    css($('Gcam'), { transform: 'scale(' + (0.92 + 0.12 * p(lt, 0, 1600, lin)) + ')' });
+    $('Gs').style.strokeDashoffset = 100 - 100 * p(lt, 0, 650, eio);
+    $('Gc').style.strokeDashoffset = 100 - 100 * p(lt, 550, 850, eio);
+    slam($('Gh'), t, 13650, 15000);
+    const sk = p(lt, 750, 1050, eo5); css($('Gsub'), { opacity: sk, transform: 'translateY(' + (1 - sk) * 24 + 'px)' });
+    sweep($('Gsw'), t, 13900, 14600);
+  }
 
-  // S9 open source 49.6–54.8s
-  $('s9').style.opacity = win(t, 49600, 54800, 500, 500);
-  rise($('s9a'), t, 49800, 700); rise($('s9l'), t, 50600, 600);
-  rise($('c1'), t, 51400, 500); rise($('c2'), t, 51900, 500); rise($('c3'), t, 52400, 500);
+  if (t >= 15000 && t < 17200) {
+    const lt = t - 15000;
+    css($('Hcam'), { transform: 'scale(' + (1 + 0.08 * p(lt, 0, 2200, lin)) + ')' });
+    $('Hg').style.strokeDashoffset = 100 - 11.25 * p(lt, 100, 700, eo);
+    slam($('Hw0'), t, 15000, 15700); slam($('Hw1'), t, 15700, 16400); slam($('Hw2'), t, 16400, 17200);
+    $('Hn').textContent = lt < 700 ? 'about 0.9 GB of 8 GB at rest · design target' : (lt < 1400 ? 'Apache-2.0 · built in the open' : 'No subscriptions · No ads · Your data stays yours');
+  }
 
-  // S10 end 54.8–60s
-  $('s10').style.opacity = win(t, 54800, DUR, 700, 0);
-  const em = p(t, 55100, 56200);
-  css($('s10m'), { opacity: em, transform: 'scale(' + (0.9 + 0.1 * em) + ')' });
-  rise($('s10a'), t, 56000, 700); rise($('s10b'), t, 56700, 700); rise($('s10c'), t, 57400, 700);
+  if (t >= 17200) {
+    const lt = t - 17200, k = p(lt, 0, 3800, eo);
+    css($('Icam'), { transform: 'scale(' + (1.1 - 0.1 * k) + ')' });
+    parallax($('Iwp'), k, 0.6);
+    const m = p(lt, 150, 1100, eo5);
+    css($('Im'), { opacity: m, transform: 'scale(' + (1.1 - 0.1 * m) + ')', filter: 'blur(' + (1 - m) * 22 + 'px)' });
+    revealWords(It, t, 18100, 120);
+    sweep($('Isw'), t, 18300, 19100);
+    const s = p(lt, 1500, 1900, eo5); css($('Is'), { opacity: s, transform: 'translateY(' + (1 - s) * 20 + 'px)' });
+    css($('Ip'), { opacity: p(lt, 1900, 2300, eo5) });
+  }
 
-  const s = Math.floor(t / 1000);
-  $('clock').textContent = '0:' + String(s).padStart(2, '0') + ' / 1:00';
+  let bar = 0;
+  if (t >= 3200 && t < 6400) bar = t > 6000 ? 130 * (1 - p(t, 6000, 6400, eio)) : 540 - 410 * p(t, 3200, 4000, eio);
+  if (t >= 17200) bar = 130 * p(t, 17200, 17900, eio);
+  $('barT').style.height = $('barB').style.height = bar + 'px';
+
+  let fl = 0; CUTS.forEach((c) => { if (t >= c && t < c + 160) fl = Math.max(fl, (1 - (t - c) / 160) * 0.45); });
+  $('flash').style.opacity = fl;
+  const f = Math.floor(t / (1000 / 24));
+  $('grain').style.backgroundPosition = ((f * 73) % 256) + 'px ' + ((f * 151) % 256) + 'px';
+  $('black').style.opacity = p(t, 20300, 21000, lin);
+  const sec = Math.floor(t / 1000); $('clock').textContent = '0:' + String(sec).padStart(2, '0') + ' / 0:21';
 }
 window.seek = seek;
 
-function fit() {
-  const f = $('frame'); $('stage').style.transform = 'scale(' + (f.clientWidth / 1920) + ')';
-}
+function fit() { $('stage').style.transform = 'scale(' + ($('frame').clientWidth / 1920) + ')'; }
 window.addEventListener('resize', fit); fit();
 
 if (location.hash === '#capture') {
-  document.body.classList.add('capture');
-  fit();
-  seek(0);
+  document.body.classList.add('capture'); fit(); seek(0);
 } else {
   let start = performance.now();
   $('replay').addEventListener('click', () => { start = performance.now(); });
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const loop = (now) => { const t = (now - start) % (DUR + 2500); seek(Math.min(t, DUR)); requestAnimationFrame(loop); };
-  if (reduce) seek(57500); else requestAnimationFrame(loop);
+  const loop = (now) => { const t = (now - start) % (DUR + 2000); seek(Math.min(t, DUR - 1)); requestAnimationFrame(loop); };
+  if (reduce) seek(19500); else requestAnimationFrame(loop);
 }
 </script>
