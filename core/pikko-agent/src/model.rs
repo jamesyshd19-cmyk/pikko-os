@@ -320,6 +320,10 @@ impl ModelChooser {
         self.device_only.store(on, Ordering::SeqCst);
     }
 
+    pub fn is_device_only(&self) -> bool {
+        self.device_only.load(Ordering::SeqCst)
+    }
+
     async fn ask_local(&self, msgs: &[Msg], tools: &[Value]) -> Result<Reply, ModelError> {
         self.local.chat(msgs, tools).await.map_err(|_| ModelError::LocalUnavailable)
     }

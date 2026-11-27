@@ -36,11 +36,21 @@ enum Cmd {
     Undo,
     /// Show what has been done.
     History,
+    /// Permanently empty the area where cleaned-up files wait (asks first).
+    EmptyStaging,
+    /// Turn "This device only" on or off: on means nothing goes to the cloud.
+    DeviceOnly { state: OnOff },
     /// Show or change what the assistant may do on its own.
     Tiers {
         #[command(subcommand)]
         action: Option<TierCmd>,
     },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -144,6 +154,8 @@ fn main() -> ExitCode {
         Cmd::Approve { id } => Request::Approve { id },
         Cmd::Decline { id } => Request::Decline { id },
         Cmd::Undo => Request::Undo,
+        Cmd::EmptyStaging => Request::EmptyStaging,
+        Cmd::DeviceOnly { state } => Request::SetDeviceOnly { on: matches!(state, OnOff::On) },
         Cmd::History => Request::History,
         Cmd::Tiers { action: None } => Request::Tiers,
         Cmd::Tiers { action: Some(TierCmd::Set { action, tier }) } => {

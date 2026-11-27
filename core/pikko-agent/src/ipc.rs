@@ -17,6 +17,10 @@ pub enum Request {
     History,
     Tiers,
     SetTier { action: String, tier: Tier },
+    /// Ask to permanently empty the recoverable area (goes through approval).
+    EmptyStaging,
+    /// The "This device only" switch.
+    SetDeviceOnly { on: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

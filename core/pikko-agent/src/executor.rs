@@ -126,7 +126,7 @@ impl Executor {
             Err(e) => return Submit::Refused(e.to_string()),
         };
         // Whatever the policy says, a change that needs an undo path is never silent.
-        if tier == Tier::JustDoesIt && plan.needs_undo {
+        if tier == Tier::JustDoesIt && (plan.needs_undo || tool.irreversible()) {
             tier = Tier::AsksFirst;
         }
         if tier == Tier::JustDoesIt {
@@ -138,7 +138,7 @@ impl Executor {
                 Err(e) => Submit::Refused(e.to_string()),
             };
         }
-        if !self.undo.can_undo(tool.action()) {
+        if !tool.irreversible() && !self.undo.can_undo(tool.action()) {
             return Submit::Refused(
                 "I can't do that because it can't be undone on this computer, and I only make changes you can take back."
                     .into(),
@@ -167,6 +167,15 @@ impl Executor {
         let tier = self.policy.lock().unwrap().tier_for(tool.action());
         if matches!(tier, Tier::Off | Tier::UserOnly) {
             return Err(ExecError::NotAllowed);
+        }
+        if tool.irreversible() {
+            // No undo exists for this one; its summary already said so.
+            let outcome = tool
+                .apply(&pending.plan, &pending.call.args)
+                .await
+                .map_err(|e| ExecError::Tool(e.to_string()))?;
+            self.record(&pending.plan, None);
+            return Ok(outcome);
         }
         let snapshot = self
             .undo

@@ -37,6 +37,7 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("printers.*", Tier::JustDoesIt),
     // Asks first.
     ("storage.delete", Tier::AsksFirst),
+    ("storage.purge", Tier::AsksFirst),
     ("apps.install", Tier::AsksFirst),
     ("apps.remove", Tier::AsksFirst),
     ("network.disconnect", Tier::AsksFirst),

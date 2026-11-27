@@ -97,3 +97,23 @@ async fn calls_after_one_that_needs_approval_are_reported_not_dropped() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn device_only_can_be_switched_over_the_socket() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![], &ran);
+    assert!(!svc.chooser.is_device_only());
+    let resp = svc.handle(Request::SetDeviceOnly { on: true }).await;
+    assert!(matches!(resp, Response::Done { .. }));
+    assert!(svc.chooser.is_device_only());
+    svc.handle(Request::SetDeviceOnly { on: false }).await;
+    assert!(!svc.chooser.is_device_only());
+}
+
+#[test]
+fn new_requests_round_trip() {
+    for r in [Request::EmptyStaging, Request::SetDeviceOnly { on: true }] {
+        let line = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), r);
+    }
+}

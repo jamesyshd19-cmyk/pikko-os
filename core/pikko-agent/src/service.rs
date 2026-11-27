@@ -66,6 +66,20 @@ impl Service {
                     })
                     .collect(),
             ),
+            Request::EmptyStaging => {
+                let call = ToolCall { tool: "storage.empty_staging".into(), args: serde_json::json!({}) };
+                submit_response(self.executor.submit(call, false).await)
+            }
+            Request::SetDeviceOnly { on } => {
+                self.chooser.set_device_only(on);
+                Response::Done {
+                    message: if on {
+                        "Okay, everything now stays on this device.".into()
+                    } else {
+                        "Okay, I may use the cloud again when it helps.".into()
+                    },
+                }
+            }
             Request::Tiers => Response::Tiers(
                 self.executor
                     .tiers()

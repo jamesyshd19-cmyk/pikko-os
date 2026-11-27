@@ -13,6 +13,8 @@ use crate::tool::{ActionPlan, Outcome, Tool, ToolError};
 use crate::undo::move_path;
 
 const INSTALLER_EXTENSIONS: &[&str] = &["deb", "appimage", "exe", "msi", "dmg", "iso"];
+/// How long moved-aside items are kept before they are removed for good.
+pub const STAGING_KEEP_DAYS: u64 = 7;
 const MIN_AGE: Duration = Duration::from_secs(30 * 86_400);
 
 pub fn human_size(bytes: u64) -> String {
@@ -154,13 +156,11 @@ impl StorageCleanup {
             ));
         }
         let total: u64 = items.iter().map(|p| tree_size(p)).sum();
-        let n = items.len();
         Ok(ActionPlan {
             action: "storage.delete".into(),
             summary: format!(
-                "Free up {} ({n} {})",
-                human_size(total),
-                if n == 1 { "item" } else { "items" }
+                "Moves {} to a recoverable area; the space is freed after {STAGING_KEEP_DAYS} days or when you empty it now.",
+                human_size(total)
             ),
             details: items.iter().map(|p| p.display().to_string()).collect(),
             needs_undo: true,
@@ -220,5 +220,118 @@ impl Tool for StorageCleanup {
         tokio::task::spawn_blocking(move || me.apply_sync(&plan))
             .await
             .map_err(|_| ToolError::Failed("The cleanup was interrupted.".into()))?
+    }
+}
+
+fn old_enough(path: &Path, max_age: Duration) -> bool {
+    fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .map(|age| age > max_age)
+        .unwrap_or(false)
+}
+
+/// Permanently removes staged batches older than `max_age`. This is the only
+/// place anything is really deleted. Returns how many batches were removed.
+pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize> {
+    let mut removed = 0;
+    let batches = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let cleanup = staging.join("cleanup");
+    let mut candidates = batches(&cleanup);
+    candidates.extend(batches(staging).into_iter().filter(|p| *p != cleanup));
+    for batch in candidates {
+        if old_enough(&batch, max_age) {
+            fs::remove_dir_all(&batch)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Empties the recoverable area now. Unlike everything else, this can't be undone.
+#[derive(Clone)]
+pub struct StorageEmptyStaging {
+    staging: PathBuf,
+}
+
+impl StorageEmptyStaging {
+    pub fn new(staging: PathBuf) -> Self {
+        StorageEmptyStaging { staging }
+    }
+
+    fn batches(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let cleanup = self.staging.join("cleanup");
+        for dir in [&cleanup, &self.staging] {
+            if let Ok(rd) = fs::read_dir(dir) {
+                for e in rd.flatten() {
+                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    if is_dir && e.path() != cleanup {
+                        out.push(e.path());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[async_trait]
+impl Tool for StorageEmptyStaging {
+    fn name(&self) -> &'static str { "storage.empty_staging" }
+    fn action(&self) -> &'static str { "storage.purge" }
+    fn irreversible(&self) -> bool { true }
+    fn description(&self) -> &'static str {
+        "Permanently delete everything in the recoverable area. This can't be undone."
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","properties":{}})
+    }
+
+    async fn plan(&self, _args: &Value) -> Result<ActionPlan, ToolError> {
+        let me = self.clone();
+        let (count, size) = tokio::task::spawn_blocking(move || {
+            let b = me.batches();
+            (b.len(), b.iter().map(|p| tree_size(p)).sum::<u64>())
+        })
+        .await
+        .map_err(|_| ToolError::Failed("The scan was interrupted.".into()))?;
+        if count == 0 {
+            return Err(ToolError::Failed("There's nothing in the recoverable area.".into()));
+        }
+        Ok(ActionPlan {
+            action: "storage.purge".into(),
+            summary: format!(
+                "Permanently delete everything in the recoverable area ({}). This can't be undone.",
+                human_size(size)
+            ),
+            details: vec![],
+            needs_undo: false,
+        })
+    }
+
+    async fn apply(&self, _plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
+        if !self.staging.is_absolute() || self.staging.components().count() < 3 {
+            return Ok(Outcome::Refused { message: "I won't empty that folder.".into() });
+        }
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || {
+            for b in me.batches() {
+                fs::remove_dir_all(&b).map_err(|e| ToolError::Failed(format!("I couldn't remove everything ({e})")))?;
+            }
+            Ok(Outcome::Done { message: "Emptied. That space is free now.".into() })
+        })
+        .await
+        .map_err(|_| ToolError::Failed("The cleanup was interrupted.".into()))?
     }
 }

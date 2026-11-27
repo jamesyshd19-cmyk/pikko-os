@@ -32,6 +32,7 @@ pub fn registry_for_home(
     let mut reg = Registry::new();
     display::register(&mut reg, runner.clone());
     audio::register(&mut reg, runner);
+    reg.register(Box::new(storage::StorageEmptyStaging::new(staging.clone())));
     if let Some(home) = home {
         reg.register(Box::new(storage::StorageCleanup::new(home, staging)));
     }

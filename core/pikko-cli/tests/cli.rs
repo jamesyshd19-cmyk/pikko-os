@@ -81,7 +81,7 @@ fn cleanup_asks_then_undo_puts_back() {
     let d = start();
     let (code, out) = pikko(&d.socket, &["ask", "free up space"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Free up"), "{out}");
+    assert!(out.contains("Moves"), "{out}");
     let id = approval_id(&out);
 
     let (code, out) = pikko(&d.socket, &["approve", &id]);
@@ -96,7 +96,7 @@ fn cleanup_asks_then_undo_puts_back() {
     assert!(out.contains("Put back"), "{out}");
 
     let (_, out) = pikko(&d.socket, &["history"]);
-    assert!(out.contains("Free up"), "{out}");
+    assert!(out.contains("Moves"), "{out}");
 }
 
 #[test]
@@ -119,4 +119,34 @@ fn missing_daemon_gives_a_plain_message() {
     let dir = tempfile::tempdir().unwrap();
     let (code, _) = pikko(&dir.path().join("nope.sock"), &["ask", "mute"]);
     assert_eq!(code, 1);
+}
+
+#[test]
+fn emptying_the_recoverable_area_asks_and_says_it_cannot_be_undone() {
+    let d = start();
+    // Nothing has been moved aside yet.
+    let (code, out) = pikko(&d.socket, &["empty-staging"]);
+    assert_eq!(code, 2, "{out}");
+    let (_, out) = pikko(&d.socket, &["ask", "free up space"]);
+    let id = approval_id(&out);
+    assert_eq!(pikko(&d.socket, &["approve", &id]).0, 0);
+
+    let (code, out) = pikko(&d.socket, &["empty-staging"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("can't be undone"), "{out}");
+    let id = approval_id(&out);
+    let (code, _) = pikko(&d.socket, &["approve", &id]);
+    assert_eq!(code, 0);
+    // The cleanup can no longer be put back.
+    let (code, _) = pikko(&d.socket, &["undo"]);
+    assert_ne!(code, 0);
+}
+
+#[test]
+fn device_only_switch_works_from_the_command_line() {
+    let d = start();
+    let (code, out) = pikko(&d.socket, &["device-only", "on"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, _) = pikko(&d.socket, &["device-only", "off"]);
+    assert_eq!(code, 0);
 }

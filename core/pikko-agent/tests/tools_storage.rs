@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use pikko_agent::tools::storage::{StorageCleanup, human_size};
+use pikko_agent::tools::storage::{StorageCleanup, StorageEmptyStaging, human_size, purge_staging};
 use pikko_agent::undo::FallbackUndo;
 use pikko_agent::{Executor, Outcome, Policy, Registry, Submit, Tool, ToolCall};
 use serde_json::json;
@@ -54,8 +54,9 @@ async fn plans_only_old_installers_and_cache() {
     assert!(!d.contains("new.deb"));
     assert!(!d.contains("notes.txt"));
     assert!(!d.contains("report.pdf"));
-    assert!(plan.summary.starts_with("Free up "), "{}", plan.summary);
-    assert!(plan.summary.contains("(3 items)"), "{}", plan.summary);
+    assert!(plan.summary.starts_with("Moves "), "{}", plan.summary);
+    assert!(plan.summary.contains("to a recoverable area; the space is freed after 7 days or when you empty it now."), "{}", plan.summary);
+    assert_eq!(plan.details.len(), 3);
     assert_eq!(plan.action, "storage.delete");
 }
 
@@ -137,7 +138,7 @@ async fn apply_then_undo_restores_everything() {
     );
     let id = match exec.submit(ToolCall { tool: "storage.cleanup".into(), args: json!({}) }, false).await {
         Submit::NeedsApproval { id, plan } => {
-            assert!(plan.summary.starts_with("Free up"));
+            assert!(plan.summary.starts_with("Moves "));
             id
         }
         other => panic!("{other:?}"),
@@ -222,4 +223,45 @@ async fn apply_rejects_paths_reached_through_a_symlinked_folder() {
     };
     assert!(matches!(tool.apply(&plan, &json!({})).await.unwrap(), Outcome::Refused { .. }));
     assert!(e.home.join("Documents/keep.iso").exists());
+}
+
+fn age_dir(path: &Path, days: u64) {
+    let f = fs::File::open(path).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+}
+
+#[test]
+fn purge_removes_only_batches_older_than_seven_days() {
+    let e = env();
+    write(&e.staging.join("old1/0"), b"x");
+    write(&e.staging.join("new1/0"), b"y");
+    write(&e.staging.join("cleanup/old2/0"), b"z");
+    write(&e.staging.join("cleanup/new2/0"), b"w");
+    age_dir(&e.staging.join("old1"), 8);
+    age_dir(&e.staging.join("cleanup/old2"), 30);
+    age_dir(&e.staging.join("new1"), 2);
+    let removed = purge_staging(&e.staging, Duration::from_secs(7 * 86_400)).unwrap();
+    assert_eq!(removed, 2);
+    assert!(!e.staging.join("old1").exists());
+    assert!(!e.staging.join("cleanup/old2").exists());
+    assert!(e.staging.join("new1/0").exists());
+    assert!(e.staging.join("cleanup/new2/0").exists());
+}
+
+#[tokio::test]
+async fn empty_staging_says_plainly_that_it_cannot_be_undone() {
+    let e = env();
+    write(&e.staging.join("batch/0"), &[0u8; 3000]);
+    let tool = StorageEmptyStaging::new(e.staging.clone());
+    assert!(tool.irreversible());
+    assert_eq!(tool.action(), "storage.purge");
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert!(plan.summary.contains("Permanently delete"), "{}", plan.summary);
+    assert!(plan.summary.contains("can't be undone"), "{}", plan.summary);
+    assert!(plan.summary.contains("3.0 KB"), "{}", plan.summary);
+    tool.apply(&plan, &json!({})).await.unwrap();
+    assert!(!e.staging.join("batch").exists());
+    assert!(e.staging.exists());
+    // Nothing left to empty.
+    assert!(tool.plan(&json!({})).await.is_err());
 }

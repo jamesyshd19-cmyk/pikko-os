@@ -13,6 +13,7 @@ use pikko_agent::model::{
 };
 use pikko_agent::secrets::{MemoryStore, SecretStore};
 use pikko_agent::service::Service;
+use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
 use pikko_agent::tools::{default_registry, registry_for_home};
 use pikko_agent::undo::{CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
 use pikko_agent::{Executor, Policy};
@@ -61,7 +62,8 @@ fn secret_store() -> Arc<dyn SecretStore> {
     }
 }
 
-fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
+/// The service, and the staging folder to tidy (if any).
+fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option<PathBuf>)> {
     let cap: f64 = env_or("PIKKO_MONTHLY_CAP_USD", "5").parse().unwrap_or(5.0);
     let local = Arc::new(OpenAiCompatClient::local(
         env_or("PIKKO_LOCAL_URL", DEFAULT_LOCAL_URL),
@@ -92,11 +94,14 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
             Arc::new(SpendTracker::new(0.0)),
         );
         chooser.set_device_only(true);
-        return Ok(Service {
-            executor: Executor::new(Policy::defaults(), registry, Box::new(undo)),
-            chooser,
-            policy_path: None,
-        });
+        return Ok((
+            Service {
+                executor: Executor::new(Policy::defaults(), registry, Box::new(undo)),
+                chooser,
+                policy_path: None,
+            },
+            None,
+        ));
     }
 
     let config = base_dir("XDG_CONFIG_HOME", ".config");
@@ -114,7 +119,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
     let roots = std::env::var_os("HOME")
         .map(|h| pikko_agent::tools::storage::cleanup_roots(Path::new(&h)))
         .unwrap_or_default();
-    let undo = detect_undo_store(staging, roots);
+    let undo = detect_undo_store(staging.clone(), roots);
     let chooser = ModelChooser::new(
         local,
         cloud_url,
@@ -124,7 +129,9 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<Service> {
     );
     let chooser = chooser.with_fallback_price(fallback_price);
     chooser.set_device_only(args.device_only);
-    Ok(Service { executor: Executor::new(policy, registry, undo), chooser, policy_path: Some(policy_path) })
+    let service =
+        Service { executor: Executor::new(policy, registry, undo), chooser, policy_path: Some(policy_path) };
+    Ok((service, Some(staging)))
 }
 
 async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
@@ -192,8 +199,8 @@ async fn main() -> std::process::ExitCode {
         }
     };
 
-    let service = match build_service(&args, &socket) {
-        Ok(s) => Arc::new(s),
+    let (service, staging) = match build_service(&args, &socket) {
+        Ok((s, staging)) => (Arc::new(s), staging),
         Err(e) => {
             eprintln!("I couldn't get ready: {e}");
             return std::process::ExitCode::from(1);
@@ -201,8 +208,20 @@ async fn main() -> std::process::ExitCode {
     };
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+    // Removes moved-aside items older than a week, at start and then daily.
+    let mut daily = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
     loop {
         tokio::select! {
+            _ = daily.tick() => {
+                if let Some(dir) = staging.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        let week = std::time::Duration::from_secs(STAGING_KEEP_DAYS * 86_400);
+                        if let Err(e) = purge_staging(&dir, week) {
+                            eprintln!("I couldn't tidy the recoverable area: {e}");
+                        }
+                    });
+                }
+            }
             accepted = listener.accept() => {
                 if let Ok((stream, _)) = accepted {
                     tokio::spawn(serve_connection(service.clone(), stream));

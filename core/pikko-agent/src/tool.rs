@@ -45,6 +45,11 @@ pub trait Tool: Send + Sync {
     fn reads_untrusted(&self) -> bool {
         false
     }
+    /// True for the rare action that can't be taken back. It always asks first,
+    /// takes no snapshot, and must say so plainly in its summary.
+    fn irreversible(&self) -> bool {
+        false
+    }
     /// One plain sentence describing the tool to the model.
     fn description(&self) -> &'static str {
         ""

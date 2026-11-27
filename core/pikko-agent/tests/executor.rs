@@ -320,3 +320,42 @@ async fn expired_requests_are_purged() {
     exec.submit(call("storage.cleanup"), false).await;
     assert_eq!(exec.pending_count(), 1);
 }
+
+struct PurgeTool(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Tool for PurgeTool {
+    fn name(&self) -> &'static str { "storage.empty_staging" }
+    fn action(&self) -> &'static str { "storage.purge" }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    fn irreversible(&self) -> bool { true }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: "storage.purge".into(), summary: "Permanently delete it. This can't be undone.".into(), details: vec![], needs_undo: false })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        self.0.fetch_add(1, SeqCst);
+        Ok(Outcome::Done { message: "emptied".into() })
+    }
+}
+
+#[tokio::test]
+async fn an_irreversible_action_asks_first_and_takes_no_snapshot() {
+    let applied = Arc::new(AtomicUsize::new(0));
+    let mut reg = Registry::new();
+    reg.register(Box::new(PurgeTool(applied.clone())));
+    let undo = FakeUndo::new();
+    undo.can.store(false, SeqCst); // no undo path exists, and that's allowed here
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo.clone()));
+    let id = match exec.submit(call("storage.empty_staging"), false).await {
+        Submit::NeedsApproval { id, plan } => {
+            assert!(plan.summary.contains("can't be undone"));
+            id
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(applied.load(SeqCst), 0);
+    exec.approve(id).await.unwrap();
+    assert_eq!(applied.load(SeqCst), 1);
+    assert_eq!(undo.before_count.load(SeqCst), 0);
+    assert!(exec.history()[0].snapshot.is_none());
+}
