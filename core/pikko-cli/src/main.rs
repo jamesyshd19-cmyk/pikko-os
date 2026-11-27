@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use pikko_agent::Tier;
+use pikko_agent::text::strip_control;
 use pikko_agent::ipc::{Request, Response, default_socket_path};
 use uuid::Uuid;
 
@@ -98,28 +99,30 @@ fn send(socket: &PathBuf, req: &Request) -> Result<Response, String> {
 
 /// Prints a response and returns the exit code: 0 fine, 1 error, 2 refused.
 fn show(resp: Response) -> u8 {
+    let line = |s: &str| strip_control(s, false);
+    let block = |s: &str| strip_control(s, true);
     match resp {
         Response::Done { message } => {
-            println!("{message}");
+            println!("{}", block(&message));
             0
         }
         Response::NeedsApproval { id, summary, details, not_run } => {
-            println!("{summary}");
+            println!("{}", line(&summary));
             for d in details.iter().take(8) {
-                println!("  {d}");
+                println!("  {}", line(d));
             }
             if details.len() > 8 {
                 println!("  ...and {} more", details.len() - 8);
             }
             if !not_run.is_empty() {
-                println!("Not run yet: {}", not_run.join(", "));
+                println!("Not run yet: {}", line(&not_run.join(", ")));
             }
             println!("Approval id: {id}");
             println!("To go ahead, run: pikko approve {id}");
             0
         }
         Response::Refused { message } => {
-            println!("{message}");
+            println!("{}", block(&message));
             2
         }
         Response::History(items) => {
@@ -128,18 +131,18 @@ fn show(resp: Response) -> u8 {
             }
             for i in items {
                 let undo = if i.undoable { " (can be put back)" } else { "" };
-                println!("{}: {}{undo}", ago(i.at_unix), i.summary);
+                println!("{}: {}{undo}", ago(i.at_unix), line(&i.summary));
             }
             0
         }
         Response::Tiers(items) => {
             for i in items {
-                println!("{:<24} {}", i.action, tier_words(i.tier));
+                println!("{:<24} {}", line(&i.action), tier_words(i.tier));
             }
             0
         }
         Response::Error { message } => {
-            eprintln!("{message}");
+            eprintln!("{}", block(&message));
             1
         }
     }
@@ -172,7 +175,7 @@ fn main() -> ExitCode {
     match send(&socket, &req) {
         Ok(resp) => ExitCode::from(show(resp)),
         Err(msg) => {
-            eprintln!("{msg}");
+            eprintln!("{}", strip_control(&msg, true));
             ExitCode::from(1)
         }
     }

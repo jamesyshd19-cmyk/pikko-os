@@ -30,3 +30,15 @@ fn responses_round_trip() {
     let h = Response::History(vec![]);
     assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&h).unwrap()).unwrap(), h);
 }
+
+#[test]
+fn terminal_control_sequences_are_removed() {
+    use pikko_agent::text::strip_control;
+    assert_eq!(strip_control("evil\x1b[2Jname.iso", false), "evilname.iso");
+    assert_eq!(strip_control("a\x1b]0;title\x07b", false), "ab");
+    assert_eq!(strip_control("a\x1b]0;t\x1b\\b", false), "ab");
+    assert_eq!(strip_control("bell\x07 and \u{9b}31m c1", false), "bell and 31m c1");
+    assert_eq!(strip_control("one\ntwo\tthree", true), "one\ntwo\tthree");
+    assert_eq!(strip_control("one\ntwo", false), "one two");
+    assert_eq!(strip_control("naïve café 日本", false), "naïve café 日本");
+}

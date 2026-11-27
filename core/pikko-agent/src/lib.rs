@@ -8,6 +8,7 @@ pub mod service;
 pub mod tier;
 pub mod tool;
 pub mod tools;
+pub mod text;
 pub mod undo;
 
 pub use tier::{Policy, PolicyError, Tier};

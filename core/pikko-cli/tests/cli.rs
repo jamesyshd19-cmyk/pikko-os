@@ -150,3 +150,17 @@ fn device_only_switch_works_from_the_command_line() {
     let (code, _) = pikko(&d.socket, &["device-only", "off"]);
     assert_eq!(code, 0);
 }
+
+#[test]
+fn control_sequences_from_the_daemon_never_reach_the_terminal() {
+    let d = start();
+    let downloads = d.socket.parent().unwrap().join("fake-home/Downloads");
+    let evil = downloads.join("evil\u{1b}[2Jname.iso");
+    std::fs::write(&evil, b"x").unwrap();
+    let f = std::fs::OpenOptions::new().write(true).open(&evil).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 86_400)).unwrap();
+    let (code, out) = pikko(&d.socket, &["ask", "free up space"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("evilname.iso"), "{out}");
+    assert!(!out.contains('\u{1b}'), "escape character reached the terminal");
+}
