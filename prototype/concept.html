@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>No-App OS</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one live mock of the OS screen up top, then the plan below it as plain readable sections. */
+:root{
+  --bg:#EDF0F3; --surface:#FFFFFF; --sunk:#E2E7EC; --fg:#14202B; --muted:#5A6875; --line:#CBD3DB;
+  --accent:#0E7C66; --accent-soft:#D5EEE7; --cloud:#B45F06; --cloud-soft:#F7E6CF;
+  --screen:#16222C; --screen-2:#1F2E3A; --screen-fg:#E8EEF2; --screen-muted:#93A3B0;
+  --f-display:"Sora",ui-sans-serif,system-ui,sans-serif;
+  --f-body:"Inter",ui-sans-serif,system-ui,sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0E141A; --surface:#161F27; --sunk:#1C2731; --fg:#E4EBF0; --muted:#94A3AF; --line:#2A3743;
+  --accent:#3CC7A5; --accent-soft:#16352E; --cloud:#F2A93B; --cloud-soft:#3A2A12;
+  --screen:#0A1016; --screen-2:#14202A; --screen-fg:#E8EEF2; --screen-muted:#8797A4; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0E141A; --surface:#161F27; --sunk:#1C2731; --fg:#E4EBF0; --muted:#94A3AF; --line:#2A3743;
+  --accent:#3CC7A5; --accent-soft:#16352E; --cloud:#F2A93B; --cloud-soft:#3A2A12;
+  --screen:#0A1016; --screen-2:#14202A; --screen-fg:#E8EEF2; --screen-muted:#8797A4; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:15px;line-height:1.6}
+.wrap{max-width:1080px;margin:0 auto;padding-block:40px 72px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:56px}
+h1,h2,h3{font-family:var(--f-display);text-wrap:balance;margin:0;line-height:1.2}
+h1{font-size:clamp(2rem,5vw,3rem);font-weight:700;letter-spacing:-.02em}
+h2{font-size:1.5rem;font-weight:600}
+h3{font-size:1.05rem;font-weight:600}
+p{margin:0}
+.label{font-family:var(--f-mono);font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.lede{max-width:62ch;color:var(--muted);font-size:1.08rem}
+header{display:flex;flex-direction:column;gap:14px}
+section{display:flex;flex-direction:column;gap:18px}
+.draft{display:inline-flex;align-self:flex-start;gap:8px;font-family:var(--f-mono);font-size:.72rem;padding:4px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted)}
+
+/* The mock OS screen */
+.screen{background:var(--screen);color:var(--screen-fg);border-radius:18px;overflow:hidden;box-shadow:0 24px 60px -28px rgba(10,20,30,.55)}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 18px;font-family:var(--f-mono);font-size:.75rem;color:var(--screen-muted);background:var(--screen-2);flex-wrap:wrap}
+.bar .st{display:flex;gap:14px;flex-wrap:wrap}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3CC7A5;margin-right:6px;vertical-align:1px}
+.stage{padding:36px clamp(16px,4vw,48px) 28px;display:flex;flex-direction:column;gap:18px}
+.greet{font-family:var(--f-display);font-size:clamp(1.3rem,3vw,1.8rem);font-weight:600}
+.ask{display:flex;gap:10px;background:var(--screen-2);border:1px solid #2E4050;border-radius:14px;padding:8px 8px 8px 16px}
+.ask input{flex:1;min-width:0;background:transparent;border:0;color:var(--screen-fg);font:inherit;font-size:1rem;outline:none}
+.ask input::placeholder{color:var(--screen-muted)}
+.ask button{background:#3CC7A5;color:#06201A;border:0;border-radius:10px;padding:8px 16px;font-weight:600;font-family:var(--f-body);cursor:pointer}
+.ask:focus-within{border-color:#3CC7A5}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:transparent;color:var(--screen-fg);border:1px solid #2E4050;border-radius:999px;padding:6px 14px;font:inherit;font-size:.88rem;cursor:pointer}
+.chip:hover,.chip[aria-pressed="true"]{border-color:#3CC7A5;background:#173530}
+button:focus-visible,input:focus-visible{outline:2px solid #3CC7A5;outline-offset:2px}
+.out{background:var(--screen-2);border-radius:14px;padding:18px;min-height:220px;display:flex;flex-direction:column;gap:14px}
+.route{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-family:var(--f-mono);font-size:.72rem;color:var(--screen-muted)}
+.tag{padding:2px 8px;border-radius:6px;font-weight:500}
+.tag.local{background:#173530;color:#7FE3C9}
+.tag.cloud{background:#3A2A12;color:#F6C27A}
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-family:var(--f-mono);font-size:.82rem}
+.log li::before{content:"› ";color:#3CC7A5}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.btn{border:1px solid #2E4050;background:transparent;color:var(--screen-fg);border-radius:10px;padding:7px 14px;font:inherit;font-size:.85rem;cursor:pointer}
+.btn.primary{background:#3CC7A5;color:#06201A;border-color:#3CC7A5;font-weight:600}
+.slides{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.slide{aspect-ratio:16/9;max-width:100%;background:#F4F7F9;color:#14202B;border-radius:8px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;font-size:.75rem}
+.slide b{font-family:var(--f-display);font-size:.95rem;line-height:1.2}
+.slide.dark{background:#0E7C66;color:#fff}
+.doc{background:#F4F7F9;color:#14202B;border-radius:8px;padding:18px 20px;font-size:.88rem;max-width:62ch;display:flex;flex-direction:column;gap:8px}
+.tracker{display:flex;flex-direction:column;gap:10px}
+.tracker form{display:flex;gap:8px;flex-wrap:wrap}
+.tracker input{background:#0F1820;border:1px solid #2E4050;color:var(--screen-fg);border-radius:8px;padding:7px 10px;font:inherit;font-size:.88rem;min-width:0;flex:1 1 120px}
+.tracker table{width:100%;border-collapse:collapse;font-size:.86rem;font-variant-numeric:tabular-nums}
+.tracker td{padding:6px 4px;border-bottom:1px solid #2E4050}
+.tracker td:last-child{text-align:right}
+.tracker tfoot td{font-weight:600;border:0}
+.files{display:flex;gap:8px;flex-wrap:wrap}
+.file{font-family:var(--f-mono);font-size:.75rem;padding:4px 10px;border-radius:6px;background:#0F1820;color:var(--screen-muted)}
+.note{font-size:.8rem;color:var(--screen-muted)}
+
+/* Plan sections */
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+.node{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.node.local{border-top:3px solid var(--accent)}
+.node.cloud{border-top:3px solid var(--cloud)}
+.node ul{margin:0;padding-left:18px;color:var(--muted);font-size:.9rem}
+.split{display:flex;flex-direction:column;gap:12px}
+@media (max-width:760px){.flow{grid-template-columns:1fr 1fr}}
+@media (max-width:460px){.flow{grid-template-columns:1fr}}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+@media (max-width:700px){.grid2{grid-template-columns:1fr}}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.panel ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+.panel.later{background:var(--sunk);border-style:dashed}
+.phases{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;counter-reset:p}
+@media (max-width:760px){.phases{grid-template-columns:1fr 1fr}}
+@media (max-width:460px){.phases{grid-template-columns:1fr}}
+.phases li{counter-increment:p;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px}
+.phases li::before{content:"Phase " counter(p);font-family:var(--f-mono);font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.phases li.now{border-color:var(--accent);background:var(--accent-soft)}
+.phases p{color:var(--muted);font-size:.9rem}
+.limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:760px){.limits{grid-template-columns:1fr}}
+.limits .panel p{color:var(--muted);font-size:.92rem}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.85rem;color:var(--muted)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:0}
+.open{background:var(--cloud-soft);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:8px}
+@media (prefers-reduced-motion:no-preference){.out>*{animation:in .28s ease-out}}
+@keyframes in{from{transform:translateY(4px)}to{transform:none}}
+</style>
+
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="draft">Working name · concept draft · 27 Nov 2026</span>
+    <h1>No-App OS</h1>
+    <p class="lede">A free Linux-based replacement for Windows, for everyday people. You don't install or learn apps. You ask, and the AI either runs the computer for you or makes what you need: documents, slides, spreadsheets, small tools.</p>
+  </header>
+
+  <section aria-labelledby="try">
+    <h2 id="try">What the screen could feel like</h2>
+    <p class="lede">A clickable mock. Pick a request or type your own. Results are scripted examples, not a real AI.</p>
+    <div class="screen">
+      <div class="bar">
+        <span>Fri 27 Nov · 10:42</span>
+        <span class="st"><span><span class="dot"></span>AI: on device</span><span>Wi-Fi: Home</span><span>Battery 82%</span></span>
+      </div>
+      <div class="stage">
+        <div class="greet">What do you need?</div>
+        <form class="ask" id="askForm">
+          <input id="askInput" type="text" placeholder="Ask for anything: “make slides about my bakery”" aria-label="Ask the computer">
+          <button type="submit">Ask</button>
+        </form>
+        <div class="chips" id="chips"></div>
+        <div class="out" id="out" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="how">
+    <h2 id="how">How the AI runs: hybrid</h2>
+    <div class="legend"><span><span class="sw" style="background:var(--accent)"></span>On the device: free, offline, private</span><span><span class="sw" style="background:var(--cloud)"></span>In the cloud: bigger jobs, needs internet</span></div>
+    <div class="flow">
+      <div class="node"><span class="label">1 · You</span><h3>Ask in plain words</h3><ul><li>Type or speak</li><li>One key opens it anywhere</li></ul></div>
+      <div class="node local"><span class="label">2 · Router (on device)</span><h3>Decides who handles it</h3><ul><li>Small local model reads the request</li><li>Keeps quick and system jobs local</li><li>Sends big creative jobs to the cloud</li></ul></div>
+      <div class="node local"><span class="label">3a · Local model</span><h3>Runs the computer</h3><ul><li>Wi-Fi, Bluetooth, display, sound</li><li>Files, updates, fixing problems</li><li>Quick answers, works offline</li></ul></div>
+      <div class="node cloud"><span class="label">3b · Cloud model</span><h3>Makes things</h3><ul><li>Documents, slides, spreadsheets</li><li>Small working tools on demand</li><li>Paid tier covers heavy use</li></ul></div>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h3>Safety rules for system control</h3><ul><li>Asks before anything risky (deleting, installing, changing network)</li><li>Takes a system snapshot first, so every change can be undone</li><li>Only uses a fixed set of system tools. It never runs arbitrary commands.</li></ul></div>
+      <div class="panel"><h3>Everything it makes is a normal file</h3><ul><li>Saved in your folders, reopened later, changed by asking</li><li>Exports to PDF, .docx, .xlsx and .pptx for people still on Windows</li></ul></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="limits">
+    <h2 id="limits">What the AI can't replace</h2>
+    <div class="limits">
+      <div class="panel"><h3>Online services</h3><p>WhatsApp, Netflix, banking, Gmail. A built-in browser covers these.</p></div>
+      <div class="panel"><h3>Heavy pro software</h3><p>Big games and pro video or design suites. These come later as sandboxed installs (Flatpak).</p></div>
+      <div class="panel"><h3>Sharing with others</h3><p>Friends and offices still use Office files, so exports have to be reliable from day one.</p></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="v1">
+    <h2 id="v1">Proposed first version</h2>
+    <div class="grid2">
+      <div class="panel"><span class="label">In</span><ul><li>Boots straight into the AI screen (Ubuntu underneath)</li><li>Controls Wi-Fi, Bluetooth, display, volume, updates, files, fixing problems</li><li>Makes documents, slides, spreadsheets and simple tools, with export</li><li>Built-in browser for online services</li><li>Ask-first and undo for every system change</li></ul></div>
+      <div class="panel later"><span class="label">Later</span><ul><li>Downloadable installer with your branding</li><li>Paid tier and accounts</li><li>A gallery for sharing tools people made</li><li>Voice control</li></ul></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="road">
+    <h2 id="road">Build order</h2>
+    <ol class="phases">
+      <li class="now"><h3>AI core</h3><p>The AI screen and the assistant that controls the system safely.</p></li>
+      <li><h3>Make, don't install</h3><p>Generated documents, slides, sheets and tools, saved as files with export.</p></li>
+      <li><h3>Browser and extra apps</h3><p>Built-in browser for services, plus Flatpak for the rare app you still need.</p></li>
+      <li><h3>Your own OS</h3><p>A branded installer people download to replace Windows.</p></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="q">
+    <div class="open">
+      <span class="label">Still open</span>
+      <h3 id="q">Who uses the first version?</h3>
+      <p>You on your own laptop to prove the idea, or a small group of non-technical people? This decides how polished the first version must be.</p>
+    </div>
+  </section>
+</div>
+
+<script>
+const S = {
+  wifi:{label:"My Wi-Fi keeps dropping", route:"local", render(){
+    return `<ul class="log"><li>Checked network: “Home” signal is weak (2 bars), on the crowded 2.4 GHz band</li><li>Your router also offers 5 GHz (“Home-5G”), which is stronger here</li><li>Power saving is turning the Wi-Fi card off when idle</li></ul>
+    <p>I can switch you to Home-5G and turn off Wi-Fi power saving. I'll take a snapshot first so you can undo it.</p>
+    <div class="row"><button class="btn primary" data-act="ok">Do it</button><button class="btn" data-act="no">Not now</button></div>`}},
+  slides:{label:"Make 3 slides about my bakery", route:"cloud", render(){
+    return `<div class="slides"><div class="slide dark"><b>Rise &amp; Crumb Bakery</b><span>Fresh every morning since 2019</span></div><div class="slide"><b>What we bake</b><span>Sourdough · croissants · custom cakes</span></div><div class="slide"><b>Visit us</b><span>Open 7am to 7pm · Order ahead by phone</span></div></div>
+    <div class="files"><span class="file">bakery-slides.deck</span><span class="file">Export: .pptx</span><span class="file">Export: .pdf</span></div>
+    <p class="note">Example bakery. Say “make it warmer” or “add prices” to change it.</p>`}},
+  budget:{label:"I need to track my monthly expenses", route:"cloud", render(){
+    return `<div class="tracker"><form id="tf"><input id="tName" placeholder="What for?" aria-label="Expense name"><input id="tAmt" type="number" min="0" step="1" placeholder="Amount" aria-label="Amount"><button class="btn primary" type="submit">Add</button></form>
+    <table><tbody id="tb"></tbody><tfoot><tr><td>Total this month</td><td id="tt"></td></tr></tfoot></table></div>
+    <div class="files"><span class="file">expenses-nov.tool</span><span class="file">Export: .xlsx</span></div>
+    <p class="note">This tracker works. Try adding a row. Example amounts.</p>`},
+    after(){const rows=[["Rent",15000],["Groceries",6200],["Electricity",1450]];
+      const draw=()=>{document.getElementById("tb").innerHTML=rows.map(r=>`<tr><td>${r[0].replace(/</g,"&lt;")}</td><td>₹${r[1].toLocaleString("en-IN")}</td></tr>`).join("");document.getElementById("tt").textContent="₹"+rows.reduce((a,r)=>a+r[1],0).toLocaleString("en-IN")};
+      draw();document.getElementById("tf").addEventListener("submit",e=>{e.preventDefault();const n=document.getElementById("tName").value.trim(),a=+document.getElementById("tAmt").value;if(!n||!a)return;rows.push([n,a]);e.target.reset();draw()})}},
+  letter:{label:"Write a leave letter to my manager", route:"cloud", render(){
+    return `<div class="doc"><p>Dear Priya,</p><p>I'd like to request leave from 8 to 10 December for a family function. My tasks for that week are handed over to Ravi, and I'll be reachable by phone for anything urgent.</p><p>Thank you,<br>Arun</p></div>
+    <div class="files"><span class="file">leave-letter.doc</span><span class="file">Export: .docx</span><span class="file">Export: .pdf</span></div>
+    <p class="note">Example names and dates.</p>`}},
+  slow:{label:"Why is my laptop so slow?", route:"local", render(){
+    return `<ul class="log"><li>Memory is 91% full</li><li>Biggest user: browser with 38 open tabs (3.1 GB)</li><li>Disk is 94% full: 22 GB of old downloads and cache</li></ul>
+    <p>I can clear 22 GB of cache and old installers. Your documents and photos stay untouched, and I'll take a snapshot first.</p>
+    <div class="row"><button class="btn primary" data-act="ok">Clean up</button><button class="btn" data-act="no">Show me the list first</button></div>`}}
+};
+const chips=document.getElementById("chips"),out=document.getElementById("out");
+const tag=r=>r==="local"?`<span class="tag local">on device</span>`:`<span class="tag cloud">cloud</span>`;
+function show(k,q){
+  const s=S[k];[...chips.children].forEach(c=>c.setAttribute("aria-pressed",c.dataset.k===k));
+  out.innerHTML=`<div class="route">“${(q||s.label).replace(/</g,"&lt;")}” → handled ${tag(s.route)}</div>`+s.render();
+  s.after&&s.after();
+}
+Object.entries(S).forEach(([k,s])=>{const b=document.createElement("button");b.className="chip";b.type="button";b.dataset.k=k;b.textContent=s.label;b.setAttribute("aria-pressed","false");b.onclick=()=>show(k);chips.appendChild(b)});
+out.addEventListener("click",e=>{const a=e.target.closest("[data-act]");if(!a)return;const row=a.parentElement;
+  row.outerHTML=a.dataset.act==="ok"?`<p class="note">Done. Snapshot saved, so you can say “undo that” any time.</p>`:`<p class="note">Okay, nothing changed.</p>`});
+document.getElementById("askForm").addEventListener("submit",e=>{e.preventDefault();const q=document.getElementById("askInput").value.trim().toLowerCase();if(!q)return;
+  const k=/wifi|wi-fi|internet|network/.test(q)?"wifi":/slide|present|deck/.test(q)?"slides":/expense|budget|track|money|sheet/.test(q)?"budget":/letter|write|email|doc/.test(q)?"letter":/slow|lag|speed|fast/.test(q)?"slow":null;
+  if(k)show(k,document.getElementById("askInput").value.trim());
+  else{[...chips.children].forEach(c=>c.setAttribute("aria-pressed","false"));out.innerHTML=`<div class="route">“${document.getElementById("askInput").value.trim().replace(/</g,"&lt;")}”</div><p>In the real OS the AI would handle this. This mock only knows the five examples above. Try one of those words: Wi-Fi, slides, expenses, letter, slow.</p>`}});
+show("slides");
+</script>
+
+</body>
+</html>
