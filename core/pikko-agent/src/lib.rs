@@ -1,6 +1,8 @@
 pub mod executor;
 pub mod guard;
+pub mod model;
 pub mod router;
+pub mod secrets;
 pub mod tier;
 pub mod tool;
 pub mod undo;
