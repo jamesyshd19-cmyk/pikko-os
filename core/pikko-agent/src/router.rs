@@ -48,7 +48,7 @@ fn patterns() -> &'static Patterns {
         )
         .unwrap(),
         making: Regex::new(
-            r"(?i)\b(make|create|write|draft|slides|presentation|document|spreadsheet|app)\b",
+            r"(?i)\b(make|create|write|draft|build|generate)\b.*\b(slides?|presentation|deck|document|doc|letter|report|spreadsheet|sheet|table|app|tool|tracker|timetable|poster|email)\b",
         )
         .unwrap(),
     })

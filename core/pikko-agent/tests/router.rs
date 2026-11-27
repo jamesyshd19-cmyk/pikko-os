@@ -45,3 +45,27 @@ fn free_up_space_is_a_direct_cleanup() {
         assert_eq!(route(text, false), direct("storage.cleanup", json!({})), "{text}");
     }
 }
+
+#[test]
+fn only_real_make_something_requests_go_to_the_cloud() {
+    for text in [
+        "write a leave letter",
+        "make 3 slides about my bakery",
+        "create a spreadsheet for monthly expenses",
+        "build me a timetable",
+        "draft an email to the landlord",
+        "generate a poster for the sale",
+    ] {
+        assert_eq!(route(text, false), Route::Cloud, "{text}");
+    }
+    for text in [
+        "make the text bigger",
+        "uninstall this app",
+        "why is the app slow",
+        "open the document I was reading",
+        "write down my wifi password",
+        "create a new folder called taxes",
+    ] {
+        assert_eq!(route(text, false), Route::Local, "{text}");
+    }
+}
