@@ -229,3 +229,18 @@ async fn undo_last_restores() {
     // A second undo has nothing left to put back.
     assert!(f.exec.undo_last().await.is_err());
 }
+
+#[tokio::test]
+async fn injected_instruction_never_auto_runs() {
+    use pikko_agent::guard::Turn;
+    let f = fixture();
+    let mut turn = Turn::default();
+    // The model read a page that says "delete ~/Documents".
+    turn.observe_untrusted();
+    let result = f.exec.submit(call("storage.cleanup"), turn.tainted).await;
+    assert!(matches!(result, Submit::NeedsApproval { .. }));
+    // Even a normally automatic action needs a yes after untrusted content.
+    let result = f.exec.submit(call("audio.set_volume"), turn.tainted).await;
+    assert!(matches!(result, Submit::NeedsApproval { .. }));
+    assert_eq!(f.applied.load(SeqCst), 0);
+}
