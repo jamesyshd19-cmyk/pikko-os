@@ -51,6 +51,8 @@ pub enum ModelError {
     Unreachable,
     #[error("The model turned me away (code {0}).")]
     Status(u16),
+    #[error("You've reached your monthly limit for cloud AI.")]
+    CapReached,
     #[error("The model's answer didn't make sense to me.")]
     BadReply,
     #[error("I couldn't reach the assistant on this device. Is it running?")]
@@ -76,6 +78,8 @@ pub struct SpendTracker {
     state: Mutex<(i64, f64)>, // (month number, spent)
     file: Option<PathBuf>,
     corrupt: bool,
+    /// Estimated cost of requests that are in flight.
+    reserved: Mutex<f64>,
 }
 
 /// Months since year 0 for a point in time, using the civil calendar.
@@ -95,7 +99,7 @@ fn month_number(t: SystemTime) -> i64 {
 
 impl SpendTracker {
     pub fn new(cap_usd_per_month: f64) -> Self {
-        SpendTracker { cap_usd_per_month, state: Mutex::new((0, 0.0)), file: None, corrupt: false }
+        SpendTracker { cap_usd_per_month, state: Mutex::new((0, 0.0)), file: None, corrupt: false, reserved: Mutex::new(0.0) }
     }
 
     pub fn unlimited() -> Self {
@@ -112,13 +116,24 @@ impl SpendTracker {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => ((0, 0.0), false),
             Err(_) => ((0, 0.0), true),
         };
-        SpendTracker { cap_usd_per_month, state: Mutex::new(saved), file: Some(file), corrupt }
+        SpendTracker { cap_usd_per_month, state: Mutex::new(saved), file: Some(file), corrupt, reserved: Mutex::new(0.0) }
     }
 
     /// True when the saved spending record couldn't be read. The cloud stays
     /// paused (nothing remains) rather than quietly starting from zero.
     pub fn is_corrupt(&self) -> bool {
         self.corrupt
+    }
+
+    /// Holds back an estimated cost for a request that is about to be sent, so
+    /// several at once can't go past the cap. `None` if there isn't room.
+    pub fn reserve(self: &Arc<Self>, estimate_usd: f64) -> Option<Reservation> {
+        let mut reserved = self.reserved.lock().unwrap();
+        if self.remaining() - *reserved < estimate_usd {
+            return None;
+        }
+        *reserved += estimate_usd;
+        Some(Reservation { tracker: self.clone(), estimate: estimate_usd, settled: false })
     }
 
     pub fn record(&self, usd: f64) {
@@ -151,6 +166,43 @@ impl SpendTracker {
         let st = self.state.lock().unwrap();
         let spent = if st.0 == month_number(now) { st.1 } else { 0.0 };
         (self.cap_usd_per_month - spent).max(0.0)
+    }
+}
+
+/// A held-back amount. Settle it with the real cost; if it is dropped without
+/// settling (the request failed after it may have been billed) the estimate is
+/// recorded instead.
+pub struct Reservation {
+    tracker: Arc<SpendTracker>,
+    estimate: f64,
+    settled: bool,
+}
+
+impl Reservation {
+    pub fn settle(mut self, actual_usd: f64) {
+        self.settled = true;
+        self.release();
+        self.tracker.record(actual_usd);
+    }
+
+    /// The request never reached the service, so nothing was billed.
+    pub fn cancel(mut self) {
+        self.settled = true;
+        self.release();
+    }
+
+    fn release(&self) {
+        let mut r = self.tracker.reserved.lock().unwrap();
+        *r = (*r - self.estimate).max(0.0);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.release();
+            self.tracker.record(self.estimate);
+        }
     }
 }
 
@@ -246,13 +298,35 @@ impl ChatClient for OpenAiCompatClient {
         if let Some(k) = &self.key {
             req = req.bearer_auth(k);
         }
-        let resp = req.send().await.map_err(|_| ModelError::Unreachable)?;
+        // Cloud requests hold back an estimate first, and pay the estimate if
+        // they fail after the service may already have billed for them.
+        let reservation = if self.mask {
+            let estimate = (request_chars / 4).max(1) as f64 * self.fallback_usd_per_token;
+            Some(self.spend.reserve(estimate).ok_or(ModelError::CapReached)?)
+        } else {
+            None
+        };
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                if e.is_connect()
+                    && let Some(r) = reservation
+                {
+                    r.cancel(); // never reached the service
+                }
+                return Err(ModelError::Unreachable);
+            }
+        };
         let status = resp.status();
         if !status.is_success() {
             return Err(ModelError::Status(status.as_u16()));
         }
         let v: Value = resp.json().await.map_err(|_| ModelError::BadReply)?;
-        self.spend.record(self.cost_of(&v, request_chars));
+        let cost = self.cost_of(&v, request_chars);
+        match reservation {
+            Some(r) => r.settle(cost),
+            None => self.spend.record(cost),
+        }
         parse_reply(&v)
     }
 }
@@ -393,6 +467,12 @@ impl ModelChooser {
             Err(ModelError::Status(401 | 403)) => {
                 local(Some(
                     "The cloud didn't accept your OpenRouter key, so I used this device instead. You can check the key in Settings.".into(),
+                ))
+                .await
+            }
+            Err(ModelError::CapReached) => {
+                local(Some(
+                    "You've reached your monthly limit for cloud AI, so I used this device instead.".into(),
                 ))
                 .await
             }

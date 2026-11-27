@@ -263,3 +263,37 @@ async fn a_hanging_keyring_falls_back_to_local() {
     let notice = notice.unwrap();
     assert!(notice.contains("keyring") && notice.contains("add your OpenRouter key"), "{notice}");
 }
+
+#[tokio::test]
+async fn a_failed_request_still_costs_a_conservative_estimate() {
+    let s = server_with(ResponseTemplate::new(503)).await;
+    let spend = Arc::new(SpendTracker::new(1.0));
+    let c = OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone());
+    let long = "x".repeat(4000);
+    assert!(c.chat(&[Msg::user(&long)], &[]).await.is_err());
+    // 4000+ characters is about 1000+ tokens at 0.00001 per token.
+    assert!(spend.remaining() < 0.99, "{}", spend.remaining());
+}
+
+#[tokio::test]
+async fn a_request_that_never_connected_costs_nothing() {
+    let spend = Arc::new(SpendTracker::new(1.0));
+    let c = OpenAiCompatClient::cloud("http://127.0.0.1:1/v1".into(), "m", "k".into(), spend.clone());
+    assert!(c.chat(&msgs(), &[]).await.is_err());
+    assert!((spend.remaining() - 1.0).abs() < 1e-12);
+}
+
+#[tokio::test]
+async fn concurrent_requests_cannot_overshoot_the_cap() {
+    let reply = json!({"choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.01}});
+    let s = server_with(ResponseTemplate::new(200).set_body_json(reply).set_delay(Duration::from_millis(300))).await;
+    let spend = Arc::new(SpendTracker::new(0.015));
+    let c = Arc::new(OpenAiCompatClient::cloud(url(&s), "m", "k".into(), spend.clone()));
+    let long = "x".repeat(4000); // about 0.01 estimated at the default price
+    let msgs = vec![Msg::user(&long)];
+    let (a, b) = tokio::join!(c.chat(&msgs, &[]), c.chat(&msgs, &[]));
+    let ok = [a.is_ok(), b.is_ok()];
+    assert_eq!(ok.iter().filter(|x| **x).count(), 1, "exactly one may run: {ok:?}");
+    assert!(spend.remaining() >= 0.0);
+    assert!((spend.remaining() - 0.005).abs() < 1e-9, "{}", spend.remaining());
+}
