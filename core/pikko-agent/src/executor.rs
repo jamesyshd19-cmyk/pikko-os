@@ -58,6 +58,8 @@ pub struct Executor {
     undone: Mutex<HashSet<String>>,
     /// Restore points that can never be used again.
     unrecoverable: Mutex<HashSet<String>>,
+    /// Restore points being restored right now, so two undos can't pick the same one.
+    restoring: Mutex<HashSet<String>>,
     ttl: Duration,
 }
 
@@ -71,6 +73,7 @@ impl Executor {
             history: Mutex::new(Vec::new()),
             undone: Mutex::new(HashSet::new()),
             unrecoverable: Mutex::new(HashSet::new()),
+            restoring: Mutex::new(HashSet::new()),
             ttl: Duration::from_secs(10 * 60),
         }
     }
@@ -253,28 +256,46 @@ impl Executor {
     }
 
     pub async fn undo_last(&self) -> Result<String, ExecError> {
+        // Choose and claim the entry under the locks, so a second undo that
+        // arrives meanwhile moves on to the next one.
         let (summary, snapshot) = {
             let history = self.history.lock().unwrap();
             let undone = self.undone.lock().unwrap();
             let unusable = self.unrecoverable.lock().unwrap();
-            history
+            let mut restoring = self.restoring.lock().unwrap();
+            let (summary, snapshot) = history
                 .iter()
                 .rev()
                 .find_map(|h| {
                     h.snapshot
                         .as_ref()
-                        .filter(|s| !undone.contains(&s.id) && !unusable.contains(&s.id))
+                        .filter(|s| {
+                            !undone.contains(&s.id)
+                                && !unusable.contains(&s.id)
+                                && !restoring.contains(&s.id)
+                        })
                         .map(|s| (h.summary.clone(), s.clone()))
                 })
-                .ok_or(ExecError::NothingToUndo)?
+                .ok_or(ExecError::NothingToUndo)?;
+            restoring.insert(snapshot.id.clone());
+            (summary, snapshot)
         };
-        if let Err(e) = self.undo.restore(&snapshot).await {
-            if matches!(e, crate::undo::UndoError::Unrecoverable(_)) {
-                self.unrecoverable.lock().unwrap().insert(snapshot.id.clone());
+        let result = self.undo.restore(&snapshot).await;
+        // Record the outcome before letting go of the claim.
+        let outcome = match result {
+            Ok(()) => {
+                self.undone.lock().unwrap().insert(snapshot.id.clone());
+                Ok(())
             }
-            return Err(ExecError::UndoFailed(e.to_string()));
-        }
-        self.undone.lock().unwrap().insert(snapshot.id.clone());
+            Err(e) => {
+                if matches!(e, crate::undo::UndoError::Unrecoverable(_)) {
+                    self.unrecoverable.lock().unwrap().insert(snapshot.id.clone());
+                }
+                Err(ExecError::UndoFailed(e.to_string()))
+            }
+        };
+        self.restoring.lock().unwrap().remove(&snapshot.id);
+        outcome?;
         Ok(format!("Put back: {summary}"))
     }
 

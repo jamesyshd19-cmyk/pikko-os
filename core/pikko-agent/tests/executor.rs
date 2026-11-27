@@ -41,6 +41,7 @@ struct FakeUndo {
     before_count: Arc<AtomicUsize>,
     restore_count: Arc<AtomicUsize>,
     restore_fail: Arc<AtomicBool>,
+    restore_delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeUndo {
@@ -51,6 +52,7 @@ impl FakeUndo {
             before_count: Arc::new(AtomicUsize::new(0)),
             restore_count: Arc::new(AtomicUsize::new(0)),
             restore_fail: Arc::new(AtomicBool::new(false)),
+            restore_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 }
@@ -62,9 +64,9 @@ impl UndoStore for FakeUndo {
         if self.fail.load(SeqCst) {
             return Err(UndoError::Failed("disk full".into()));
         }
-        self.before_count.fetch_add(1, SeqCst);
+        let n = self.before_count.fetch_add(1, SeqCst);
         Ok(Snapshot {
-            id: "1".into(),
+            id: n.to_string(),
             label: plan.summary.clone(),
             created: SystemTime::now(),
             kind: SnapshotKind::System,
@@ -72,6 +74,10 @@ impl UndoStore for FakeUndo {
     }
     async fn restore(&self, _: &Snapshot) -> Result<(), UndoError> {
         self.restore_count.fetch_add(1, SeqCst);
+        let ms = self.restore_delay_ms.load(SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
         if self.restore_fail.load(SeqCst) {
             return Err(UndoError::Failed("disk error".into()));
         }
@@ -402,4 +408,26 @@ async fn a_refusal_after_a_snapshot_restores_it_and_is_not_recorded() {
     };
     let msg = exec.approve(id).await.unwrap_err().to_string();
     assert!(msg.contains("couldn't put things back"), "{msg}");
+}
+
+#[tokio::test]
+async fn two_concurrent_undos_never_restore_the_same_snapshot() {
+    let f = fixture();
+    let id = pending_id(&f).await;
+    f.exec.approve(id).await.unwrap();
+    f.undo.restore_delay_ms.store(150, SeqCst);
+    let (a, b) = tokio::join!(f.exec.undo_last(), f.exec.undo_last());
+    assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|x| **x).count(), 1, "{a:?} {b:?}");
+    assert_eq!(f.undo.restore_count.load(SeqCst), 1);
+
+    // With two entries, the two undos take one each.
+    let f = fixture();
+    for _ in 0..2 {
+        let id = pending_id(&f).await;
+        f.exec.approve(id).await.unwrap();
+    }
+    f.undo.restore_delay_ms.store(150, SeqCst);
+    let (a, b) = tokio::join!(f.exec.undo_last(), f.exec.undo_last());
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(f.undo.restore_count.load(SeqCst), 2);
 }
