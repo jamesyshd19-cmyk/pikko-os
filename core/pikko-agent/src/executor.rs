@@ -81,6 +81,10 @@ impl Executor {
         self.registry.schemas()
     }
 
+    pub fn reads_untrusted(&self, tool: &str) -> bool {
+        self.registry.get(tool).map(|t| t.reads_untrusted()).unwrap_or(false)
+    }
+
     pub fn tiers(&self) -> Vec<(String, Tier)> {
         self.policy.lock().unwrap().listing()
     }

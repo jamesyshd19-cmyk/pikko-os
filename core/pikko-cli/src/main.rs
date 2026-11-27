@@ -91,13 +91,16 @@ fn show(resp: Response) -> u8 {
             println!("{message}");
             0
         }
-        Response::NeedsApproval { id, summary, details } => {
+        Response::NeedsApproval { id, summary, details, not_run } => {
             println!("{summary}");
             for d in details.iter().take(8) {
                 println!("  {d}");
             }
             if details.len() > 8 {
                 println!("  ...and {} more", details.len() - 8);
+            }
+            if !not_run.is_empty() {
+                println!("Not run yet: {}", not_run.join(", "));
             }
             println!("Approval id: {id}");
             println!("To go ahead, run: pikko approve {id}");

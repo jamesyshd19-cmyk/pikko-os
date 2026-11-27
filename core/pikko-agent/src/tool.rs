@@ -40,6 +40,11 @@ pub trait Tool: Send + Sync {
     fn action(&self) -> &'static str;
     /// JSON schema of the arguments (the `parameters` object).
     fn schema(&self) -> Value;
+    /// True if the tool returns text from outside (web pages, files, email).
+    /// Everything proposed after it in the same request needs the user's OK.
+    fn reads_untrusted(&self) -> bool {
+        false
+    }
     /// One plain sentence describing the tool to the model.
     fn description(&self) -> &'static str {
         ""

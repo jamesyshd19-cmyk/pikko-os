@@ -1,0 +1,99 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+use async_trait::async_trait;
+use pikko_agent::ipc::{Request, Response};
+use pikko_agent::model::{ChatClient, ModelChooser, ModelError, Msg, Reply, SpendTracker};
+use pikko_agent::secrets::MemoryStore;
+use pikko_agent::service::Service;
+use pikko_agent::tool::*;
+use pikko_agent::undo::FallbackUndo;
+use pikko_agent::{Executor, Policy};
+use serde_json::{Value, json};
+
+struct ScriptedModel(Vec<ToolCall>);
+
+#[async_trait]
+impl ChatClient for ScriptedModel {
+    async fn chat(&self, _: &[Msg], _: &[Value]) -> Result<Reply, ModelError> {
+        Ok(Reply::ToolCalls(self.0.clone()))
+    }
+}
+
+struct Tool1 {
+    name: &'static str,
+    action: &'static str,
+    reads: bool,
+    ran: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for Tool1 {
+    fn name(&self) -> &'static str { self.name }
+    fn action(&self) -> &'static str { self.action }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    fn reads_untrusted(&self) -> bool { self.reads }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: self.action.into(), summary: format!("Run {}", self.name), details: vec![], needs_undo: false })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        self.ran.fetch_add(1, SeqCst);
+        Ok(Outcome::Done { message: format!("did {}", self.name) })
+    }
+}
+
+fn service(calls: Vec<ToolCall>, ran: &Arc<AtomicUsize>) -> Service {
+    let mut reg = Registry::new();
+    for (name, action, reads) in [
+        ("page.read", "display.read", true),
+        ("audio.set_volume", "audio.volume", false),
+        ("audio.mute", "audio.volume", false),
+    ] {
+        reg.register(Box::new(Tool1 { name, action, reads, ran: ran.clone() }));
+    }
+    let undo = FallbackUndo::new("/tmp/pikko-service-test".into());
+    Service {
+        executor: Executor::new(Policy::defaults(), reg, Box::new(undo)),
+        chooser: ModelChooser::new(
+            Arc::new(ScriptedModel(calls)),
+            "http://127.0.0.1:1/v1".into(),
+            "m".into(),
+            Arc::new(MemoryStore::default()),
+            Arc::new(SpendTracker::new(0.0)),
+        ),
+        policy_path: None,
+    }
+}
+
+fn call(tool: &str) -> ToolCall {
+    ToolCall { tool: tool.into(), args: json!({"percent": 10}) }
+}
+
+#[tokio::test]
+async fn a_call_after_reading_untrusted_content_needs_approval() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![call("page.read"), call("audio.set_volume")], &ran);
+    let resp = svc.handle(Request::Ask { text: "why is my laptop slow".into() }).await;
+    assert!(matches!(resp, Response::NeedsApproval { .. }), "{resp:?}");
+    assert_eq!(ran.load(SeqCst), 1, "only the page read ran");
+}
+
+#[tokio::test]
+async fn without_a_reading_tool_the_same_call_runs_directly() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![call("audio.set_volume")], &ran);
+    let resp = svc.handle(Request::Ask { text: "why is my laptop slow".into() }).await;
+    assert!(matches!(resp, Response::Done { .. }), "{resp:?}");
+}
+
+#[tokio::test]
+async fn calls_after_one_that_needs_approval_are_reported_not_dropped() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![call("page.read"), call("audio.set_volume"), call("audio.mute")], &ran);
+    match svc.handle(Request::Ask { text: "why is my laptop slow".into() }).await {
+        Response::NeedsApproval { not_run, .. } => {
+            assert_eq!(not_run, vec!["audio.mute".to_string()]);
+        }
+        other => panic!("{other:?}"),
+    }
+}

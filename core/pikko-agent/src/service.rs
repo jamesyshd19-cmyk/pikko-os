@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use crate::guard::Turn;
 use crate::executor::{Executor, Submit};
 use crate::ipc::{HistoryItem, Request, Response, TierItem};
 use crate::model::{ModelChooser, Msg, Reply};
@@ -32,7 +33,7 @@ fn submit_response(s: Submit) -> Response {
     match s {
         Submit::Done(o) => outcome_response(o),
         Submit::NeedsApproval { id, plan } => {
-            Response::NeedsApproval { id, summary: plan.summary, details: plan.details }
+            Response::NeedsApproval { id, summary: plan.summary, details: plan.details, not_run: vec![] }
         }
         Submit::Refused(message) => Response::Refused { message },
     }
@@ -110,12 +111,25 @@ impl Service {
     }
 
     /// Runs what the model asked for, stopping at the first thing that needs a yes.
+    /// Once a tool that reads outside content has run, later calls need a yes too.
     async fn run_calls(&self, calls: Vec<ToolCall>, prefix: &str) -> Response {
+        let mut turn = Turn::default();
         let mut messages = Vec::new();
-        for call in calls {
-            match submit_response(self.executor.submit(call, false).await) {
-                Response::Done { message } => messages.push(message),
+        let mut rest = calls.into_iter();
+        while let Some(call) = rest.next() {
+            let reads = self.executor.reads_untrusted(&call.tool);
+            match submit_response(self.executor.submit(call, turn.tainted).await) {
+                Response::Done { message } => {
+                    if reads {
+                        turn.observe_untrusted();
+                    }
+                    messages.push(message);
+                }
                 Response::Refused { message } => messages.push(message),
+                Response::NeedsApproval { id, summary, details, .. } => {
+                    let not_run = rest.map(|c| c.tool).collect();
+                    return Response::NeedsApproval { id, summary, details, not_run };
+                }
                 other => return other,
             }
         }

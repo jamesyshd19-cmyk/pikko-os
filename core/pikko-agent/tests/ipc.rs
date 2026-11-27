@@ -23,6 +23,7 @@ fn responses_round_trip() {
         id: Uuid::new_v4(),
         summary: "Free up 1.0 GB (2 items)".into(),
         details: vec!["/home/a/x".into()],
+        not_run: vec![],
     };
     let line = serde_json::to_string(&r).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), r);

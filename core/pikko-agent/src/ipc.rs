@@ -36,7 +36,14 @@ pub struct TierItem {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Response {
     Done { message: String },
-    NeedsApproval { id: Uuid, summary: String, details: Vec<String> },
+    NeedsApproval {
+        id: Uuid,
+        summary: String,
+        details: Vec<String>,
+        /// Other things asked for in the same request that haven't been run yet.
+        #[serde(default)]
+        not_run: Vec<String>,
+    },
     Refused { message: String },
     History(Vec<HistoryItem>),
     Tiers(Vec<TierItem>),
