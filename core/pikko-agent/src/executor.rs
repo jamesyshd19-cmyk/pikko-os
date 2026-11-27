@@ -56,6 +56,8 @@ pub struct Executor {
     pending: Mutex<HashMap<Uuid, Pending>>,
     history: Mutex<Vec<HistoryEntry>>,
     undone: Mutex<HashSet<String>>,
+    /// Restore points that can never be used again.
+    unrecoverable: Mutex<HashSet<String>>,
     ttl: Duration,
 }
 
@@ -68,6 +70,7 @@ impl Executor {
             pending: Mutex::new(HashMap::new()),
             history: Mutex::new(Vec::new()),
             undone: Mutex::new(HashSet::new()),
+            unrecoverable: Mutex::new(HashSet::new()),
             ttl: Duration::from_secs(10 * 60),
         }
     }
@@ -79,6 +82,33 @@ impl Executor {
 
     pub fn tool_schemas(&self) -> Vec<Value> {
         self.registry.schemas()
+    }
+
+    /// Adds undo history rebuilt from disk after a restart (oldest first).
+    pub fn load_history(&self, entries: Vec<(String, std::time::SystemTime, Snapshot)>) {
+        let mut history = self.history.lock().unwrap();
+        let mut loaded: Vec<HistoryEntry> = entries
+            .into_iter()
+            .map(|(summary, at, snap)| HistoryEntry { at, summary, snapshot: Some(snap) })
+            .collect();
+        loaded.append(&mut history);
+        loaded.sort_by_key(|h| h.at);
+        *history = loaded;
+    }
+
+    /// After something was permanently removed, restore points whose files are
+    /// gone are marked as unusable.
+    fn mark_gone_snapshots(&self) {
+        let gone: Vec<String> = self
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h.snapshot.as_ref())
+            .filter(|s| crate::undo::files_gone(s))
+            .map(|s| s.id.clone())
+            .collect();
+        self.unrecoverable.lock().unwrap().extend(gone);
     }
 
     pub fn pending_count(&self) -> usize {
@@ -181,6 +211,7 @@ impl Executor {
                 .await
                 .map_err(|e| ExecError::Tool(e.to_string()))?;
             self.record(&pending.plan, None);
+            self.mark_gone_snapshots();
             return Ok(outcome);
         }
         let snapshot = self
@@ -216,21 +247,24 @@ impl Executor {
         let (summary, snapshot) = {
             let history = self.history.lock().unwrap();
             let undone = self.undone.lock().unwrap();
+            let unusable = self.unrecoverable.lock().unwrap();
             history
                 .iter()
                 .rev()
                 .find_map(|h| {
                     h.snapshot
                         .as_ref()
-                        .filter(|s| !undone.contains(&s.id))
+                        .filter(|s| !undone.contains(&s.id) && !unusable.contains(&s.id))
                         .map(|s| (h.summary.clone(), s.clone()))
                 })
                 .ok_or(ExecError::NothingToUndo)?
         };
-        self.undo
-            .restore(&snapshot)
-            .await
-            .map_err(|e| ExecError::UndoFailed(e.to_string()))?;
+        if let Err(e) = self.undo.restore(&snapshot).await {
+            if matches!(e, crate::undo::UndoError::Unrecoverable(_)) {
+                self.unrecoverable.lock().unwrap().insert(snapshot.id.clone());
+            }
+            return Err(ExecError::UndoFailed(e.to_string()));
+        }
         self.undone.lock().unwrap().insert(snapshot.id.clone());
         Ok(format!("Put back: {summary}"))
     }

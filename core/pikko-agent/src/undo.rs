@@ -19,6 +19,10 @@ pub enum UndoError {
     Failed(String),
     #[error("{0}")]
     Unavailable(String),
+    /// This restore point can never be used (files gone, or a conflict the user
+    /// must sort out), so it is skipped from now on.
+    #[error("{0}")]
+    Unrecoverable(String),
     /// Something was changed and could not be fully put back.
     #[error("{0}")]
     PartiallyChanged(String),
@@ -271,7 +275,8 @@ impl UndoStore for FallbackUndo {
                 let dir = self.staging_dir.join(&id);
                 let paths = plan.details.clone();
                 let roots = self.file_roots.clone();
-                let staged = tokio::task::spawn_blocking(move || stage_files(dir, paths, roots))
+                let summary = plan.summary.clone();
+                let staged = tokio::task::spawn_blocking(move || stage_files(dir, paths, roots, &summary))
                     .await
                     .map_err(|_| UndoError::Failed("The file work was interrupted".into()))??;
                 SnapshotKind::Files { staged }
@@ -306,7 +311,12 @@ impl UndoStore for FallbackUndo {
         match &snap.kind {
             SnapshotKind::Files { staged } => {
                 let staged = staged.clone();
-                tokio::task::spawn_blocking(move || restore_files(&staged))
+                let dir = self.staging_dir.join(&snap.id);
+                tokio::task::spawn_blocking(move || {
+                    restore_files(&staged)?;
+                    mark_restored(&dir);
+                    Ok(())
+                })
                     .await
                     .map_err(|_| UndoError::Failed("The file work was interrupted".into()))?
             }
@@ -360,6 +370,7 @@ fn stage_files(
     dir: PathBuf,
     paths: Vec<String>,
     roots: Option<Vec<PathBuf>>,
+    summary: &str,
 ) -> Result<Vec<(PathBuf, PathBuf)>, UndoError> {
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (n, raw) in paths.iter().enumerate() {
@@ -376,7 +387,7 @@ fn stage_files(
             Ok(Some(pair)) => {
                 staged.push(pair);
                 // Keep the manifest current so a crash can be recovered by hand.
-                write_manifest(&dir, &staged)?;
+                write_manifest(&dir, &Manifest::new(summary, &staged))?;
             }
             Ok(None) => {}
             Err(cause) => return Err(roll_back(&dir, staged, cause)),
@@ -409,7 +420,8 @@ fn roll_back(dir: &Path, staged: Vec<(PathBuf, PathBuf)>, cause: UndoError) -> U
 /// Puts staged items back. Safe to run again after a failure: items that are
 /// already back are skipped.
 fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
-    let mut failed = Vec::new();
+    // (what happened, can it ever work?)
+    let mut failed: Vec<(String, bool)> = Vec::new();
     for (orig, st) in staged {
         let orig_there = orig.symlink_metadata().is_ok();
         let st_there = st.symlink_metadata().is_ok();
@@ -417,32 +429,114 @@ fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
             (true, false) => {}
             (true, true) => {
                 if !same_tree(orig, st) {
-                    failed.push(format!(
-                        "{} (something new is already there, so I left your old copy in the safe folder)",
-                        orig.display()
+                    failed.push((
+                        format!(
+                            "{} (something new is already there, so I left your old copy in the safe folder)",
+                            orig.display()
+                        ),
+                        true,
                     ));
                 }
             }
             (false, true) => {
                 if let Err(e) = move_path(st, orig) {
-                    failed.push(format!("{} ({e})", orig.display()));
+                    failed.push((format!("{} ({e})", orig.display()), false));
                 }
             }
             (false, false) => {
-                failed.push(format!("{} (it's no longer in the safe folder)", orig.display()));
+                failed.push((format!("{} (it's no longer in the safe folder)", orig.display()), true));
             }
         }
     }
     if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(UndoError::Failed(format!(
-            "I couldn't put back {} of {} items: {}. The rest are back, and you can try again.",
-            failed.len(),
-            staged.len(),
-            failed.join("; ")
-        )))
+        return Ok(());
     }
+    let terminal = failed.iter().all(|(_, t)| *t);
+    let text = format!(
+        "I couldn't put back {} of {} items: {}.",
+        failed.len(),
+        staged.len(),
+        failed.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join("; ")
+    );
+    if terminal {
+        Err(UndoError::Unrecoverable(format!("{text} I'll skip this one from now on.")))
+    } else {
+        Err(UndoError::Failed(format!("{text} The rest are back, and you can try again.")))
+    }
+}
+
+/// True when none of a file snapshot's staged items exist any more.
+pub fn files_gone(snap: &Snapshot) -> bool {
+    match &snap.kind {
+        SnapshotKind::Files { staged } => {
+            !staged.is_empty() && staged.iter().all(|(_, st)| st.symlink_metadata().is_err())
+        }
+        _ => false,
+    }
+}
+
+/// What is written next to staged files so Undo survives a restart.
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    summary: String,
+    created_unix: u64,
+    staged: Vec<(PathBuf, PathBuf)>,
+    #[serde(default)]
+    restored: bool,
+}
+
+impl Manifest {
+    fn new(summary: &str, staged: &[(PathBuf, PathBuf)]) -> Self {
+        let created_unix = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Manifest { summary: summary.to_string(), created_unix, staged: staged.to_vec(), restored: false }
+    }
+}
+
+fn mark_restored(dir: &Path) {
+    let file = dir.join("manifest.json");
+    if let Ok(text) = fs::read_to_string(&file)
+        && let Ok(mut m) = serde_json::from_str::<Manifest>(&text)
+    {
+        m.restored = true;
+        if let Ok(json) = serde_json::to_vec_pretty(&m) {
+            let _ = fs::write(&file, json);
+        }
+    }
+}
+
+/// Rebuilds the undo history for staged files from the manifests on disk,
+/// oldest first: (what it was, when, the restore point).
+pub fn load_file_snapshots(staging: &Path) -> Vec<(String, SystemTime, Snapshot)> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(staging) else { return out };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        if id == "cleanup" || !dir.is_dir() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(dir.join("manifest.json")) else { continue };
+        let Ok(m) = serde_json::from_str::<Manifest>(&text) else { continue };
+        if m.restored {
+            continue;
+        }
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(m.created_unix);
+        let snap = Snapshot {
+            id,
+            label: format!("Before: {}", m.summary),
+            created,
+            kind: SnapshotKind::Files { staged: m.staged },
+        };
+        if files_gone(&snap) {
+            continue;
+        }
+        out.push((m.summary, created, snap));
+    }
+    out.sort_by_key(|(_, at, _)| *at);
+    out
 }
 
 fn same_tree(a: &Path, b: &Path) -> bool {
@@ -462,9 +556,9 @@ fn same_tree(a: &Path, b: &Path) -> bool {
     false
 }
 
-fn write_manifest(dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
+fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), UndoError> {
     fs::create_dir_all(dir)?;
-    let json = serde_json::to_vec_pretty(staged)
+    let json = serde_json::to_vec_pretty(manifest)
         .map_err(|e| UndoError::Failed(format!("I couldn't write the restore list ({e})")))?;
     fs::write(dir.join("manifest.json"), json)?;
     Ok(())

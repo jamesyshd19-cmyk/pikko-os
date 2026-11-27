@@ -15,7 +15,7 @@ use pikko_agent::secrets::{MemoryStore, SecretStore};
 use pikko_agent::service::Service;
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
 use pikko_agent::tools::{default_registry, registry_for_home};
-use pikko_agent::undo::{CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
+use pikko_agent::undo::{load_file_snapshots, CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
 use pikko_agent::{Executor, Policy};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -83,6 +83,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
         let fake_home = home.clone();
         let registry = registry_for_home(runner.clone(), staging.clone(), Some(home));
+        let staging_for_history = staging.clone();
         let undo = FallbackUndo::new(staging)
             .with_runner(runner)
             .with_file_roots(pikko_agent::tools::storage::cleanup_roots(&fake_home));
@@ -94,9 +95,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             Arc::new(SpendTracker::new(0.0)),
         );
         chooser.set_device_only(true);
+        let executor = Executor::new(Policy::defaults(), registry, Box::new(undo));
+        executor.load_history(load_file_snapshots(&staging_for_history));
         return Ok((
             Service {
-                executor: Executor::new(Policy::defaults(), registry, Box::new(undo)),
+                executor,
                 chooser,
                 policy_path: None,
             },
@@ -126,8 +129,9 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     );
     let chooser = chooser.with_fallback_price(fallback_price);
     chooser.set_device_only(args.device_only);
-    let service =
-        Service { executor: Executor::new(policy, registry, undo), chooser, policy_path: Some(policy_path) };
+    let executor = Executor::new(policy, registry, undo);
+    executor.load_history(load_file_snapshots(&staging));
+    let service = Service { executor, chooser, policy_path: Some(policy_path) };
     Ok((service, Some(staging)))
 }
 
