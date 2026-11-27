@@ -230,3 +230,36 @@ async fn a_corrupt_spend_file_pauses_the_cloud_instead_of_resetting() {
     // The bad file was not silently overwritten.
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ this is not json");
 }
+
+struct SleepyStore(Duration);
+
+impl pikko_agent::secrets::SecretStore for SleepyStore {
+    fn get(&self, _: &str) -> Option<String> {
+        std::thread::sleep(self.0);
+        Some("k".into())
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_hanging_keyring_falls_back_to_local() {
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    let cloud = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&cloud).await;
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "m")),
+        url(&cloud),
+        "m".into(),
+        Arc::new(SleepyStore(Duration::from_millis(800))),
+        Arc::new(SpendTracker::new(5.0)),
+    )
+    .with_secret_timeout(Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert_eq!(used, Used::Local);
+    let notice = notice.unwrap();
+    assert!(notice.contains("keyring") && notice.contains("add your OpenRouter key"), "{notice}");
+}

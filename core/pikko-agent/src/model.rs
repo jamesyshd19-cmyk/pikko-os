@@ -289,6 +289,7 @@ pub struct ModelChooser {
     spend: Arc<SpendTracker>,
     device_only: AtomicBool,
     fallback_usd_per_token: f64,
+    secret_timeout: Duration,
 }
 
 impl ModelChooser {
@@ -307,7 +308,14 @@ impl ModelChooser {
             spend,
             device_only: AtomicBool::new(false),
             fallback_usd_per_token: DEFAULT_FALLBACK_USD_PER_TOKEN,
+            secret_timeout: Duration::from_secs(5),
         }
+    }
+
+    /// How long to wait for the keyring before giving up.
+    pub fn with_secret_timeout(mut self, timeout: Duration) -> Self {
+        self.secret_timeout = timeout;
+        self
     }
 
     pub fn with_fallback_price(mut self, usd_per_token: f64) -> Self {
@@ -344,11 +352,16 @@ impl ModelChooser {
         }
 
         let secrets = self.secrets.clone();
-        let key = tokio::task::spawn_blocking(move || secrets.get(OPENROUTER_KEY))
-            .await
-            .ok()
-            .flatten()
-            .filter(|k| !k.trim().is_empty());
+        let lookup = tokio::task::spawn_blocking(move || secrets.get(OPENROUTER_KEY));
+        let key = match tokio::time::timeout(self.secret_timeout, lookup).await {
+            Ok(joined) => joined.ok().flatten().filter(|k| !k.trim().is_empty()),
+            Err(_) => {
+                return local(Some(
+                    "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead.".into(),
+                ))
+                .await;
+            }
+        };
         let Some(key) = key else {
             return local(Some(
                 "To use the cloud, add your OpenRouter key in Settings. I used this device instead.".into(),
