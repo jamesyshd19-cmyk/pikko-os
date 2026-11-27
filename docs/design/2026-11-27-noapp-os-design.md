@@ -219,7 +219,7 @@ The AI is an accessibility tool in its own right ("read this page to me", "click
 | Wi-Fi and network | Wi-Fi, mobile hotspot, wired, VPN, proxy, data saver on metered connections | 1 |
 | Bluetooth | Pair earphones, speakers, keyboards, mice | 1 |
 | Sound | Output and input choice, per-app volume, mic test | 1 |
-| Printers and scanners | Automatic set-up for common models; "scan this as PDF" | 1 (print), 3 (scan) |
+| Printers and scanners | Automatic set-up for almost any printer; "scan this as PDF" (details in 7.6.2) | 1 (print), 3 (scan) |
 | Power and battery | Battery saver, sleep timers, lid behaviour, battery health | 1 |
 | Phone | Send files and see notifications from an Android phone (KDE Connect protocol) | 3 |
 | Input | Touchpad gestures, mouse speed, keyboard shortcuts | 1 |
@@ -240,6 +240,25 @@ The AI is an accessibility tool in its own right ("read this page to me", "click
 | Workspaces | Spaces are per screen by default, and can be set to switch together. |
 
 Under the hood: the Wayland compositor's output management (wlr-output-management) and kanshi-style saved profiles per monitor set. *Builder's call on the exact tools.*
+
+#### 7.6.2 Printers and scanners
+Printing is one of the main reasons people stay on Windows, so it has to just work.
+
+| Case | Behaviour |
+|---|---|
+| Network or Wi-Fi printer | Found automatically and ready to use, with no driver install. Most printers sold in the last decade speak driverless printing (IPP Everywhere, AirPrint, Mopria). |
+| USB printer | Plug in and print. Modern USB printers work driverless through ipp-usb. |
+| Older printers | Printer Applications (the modern CUPS driver model) bundled for popular families: HP (HPLIP), Epson (including EcoTank L-series), Canon (including PIXMA G-series), Brother and others via Gutenprint. The AI finds the right one by model name. |
+| Coming from Windows | The migration assistant lists the Windows printers, so they're set up before first use. |
+| Ink and paper | Ink or toner levels, paper size defaults (A4 in India), and "low ink" notices. |
+| Printing | One clear print dialog with preview, pages, copies, colour or black-and-white, both sides (including a guided manual double-sided mode for printers without duplex), and fit to page. |
+| Scanning | Driverless network scanners (eSCL/WSD via sane-airscan) plus SANE drivers; "scan this as PDF" with automatic straightening and text recognition. |
+| Photocopy | "Make 3 copies of this page": scan and print in one step on all-in-one printers. |
+| Sharing | Share a USB printer with the rest of the house over Wi-Fi. |
+| Problems | The AI reads the printer's status and the print queue and explains in plain words: "The printer is offline: it's on a different Wi-Fi", "Paper jam in tray 1", "3 stuck jobs: clear them?" (asks first). |
+| Print to PDF | Always available. |
+
+The base is CUPS 2.5+ with Printer Applications. The hardware check (8.2) lists printers found on the network, so users know before installing.
 
 ### 7.7 Everyday system features
 
@@ -282,7 +301,7 @@ A launcher that opens from anywhere with Super+Space. It matches the feature set
 
 | Area | What users get | Phase |
 |---|---|---|
-| Updates | Automatic, installed overnight; a snapshot before each update; one-click rollback if something breaks | 1 |
+| Updates | Automatic, installed overnight; a snapshot before each update; one-click rollback if something breaks (details in 8.7) | 1 |
 | Backup | Scheduled backup of personal files to a USB drive or network folder; restore wizard | 3 |
 | Security | Disk encryption option in the installer, firewall on by default, app sandboxing (Flatpak), Secure Boot support | 1 (firewall), 4 |
 | Privacy dashboard | One page with camera/mic/location use, what went to the cloud and when, and what the AI remembers | 2 |
@@ -320,40 +339,132 @@ A first-class, built-in terminal: light, fast and complete, so power users never
 
 Engine: *builder's call*. Choose a proven terminal core rather than writing one, judged on memory use, rendering speed and screen-reader support. Candidates: VTE, foot, or the alacritty or wezterm terminal libraries.
 
-## 8. Installer and migration
+## 8. Installer, migration, updates and power
 
-### 8.1 From Ubuntu (first path to ship)
-- Add the project's apt repository, then `apt install noapp-desktop`. This installs agentd, the shell and the built-in apps as a new login session.
-- Existing files, apps and settings stay. The user picks "No-App OS" at the login screen and can switch back any time.
-- Snapshots need btrfs. On ext4, the first-run assistant explains that undo is limited and offers a guided conversion later.
+The installer is how people decide whether to switch, so it gets the same care as the desktop. Its promise: **try first, nothing changes until you say so, and nothing is lost if something goes wrong.**
 
-### 8.2 From Windows
+### 8.1 Getting it: the ISO and the USB stick
+- One download: a bootable hybrid ISO for x86_64 (UEFI, plus legacy BIOS), about 3 GB. It is signed, with a published checksum. It boots with Secure Boot on, using the signed shim and kernel.
+- **Make the USB stick:**
+  - from Windows, with the migration assistant (8.3);
+  - from Linux or macOS, with a small "Make USB" tool;
+  - with common tools such as Rufus, balenaEtcher and Ventoy, which are tested to work.
+  
+  Every tool verifies the download before writing.
+- **Persistent live USB (optional):** keeps files and settings on the stick between tries.
+
+### 8.2 Try it from the USB, with a hardware check
+- Booting the stick starts a full live desktop with the AI. **Nothing on the computer is touched**, and the top bar says so.
+- **Hardware check** runs automatically and explains each result in plain words:
+  - processor, memory and storage;
+  - Wi-Fi, Bluetooth, sound and camera;
+  - touchpad, displays and graphics;
+  - a sleep-and-wake test;
+  - fingerprint reader;
+  - printers it can see on the network (8.5);
+  - Secure Boot, and firmware updates available through fwupd.
+  
+  Each item is marked "works", "works after a fix we'll apply" (for example the NVIDIA driver, or a missing Wi-Fi firmware) or "won't work yet".
+- **Kernel support:** the ISO ships Ubuntu's newest hardware-enablement kernel. If a device isn't supported, the check offers a newer kernel or driver package where one exists, and says honestly when nothing exists yet.
+- An opt-in, anonymous hardware report helps build a public "works on this laptop" list.
+
+### 8.3 From Windows
 **Migration assistant (a small Windows app, run before switching):**
-1. **Checks the PC:** 64-bit CPU, RAM, free disk space, Secure Boot state, and whether BitLocker is on. BitLocker must be suspended before resizing, so the assistant explains and guides this step.
-2. **Backs up:** strongly recommends a full backup to an external drive or the cloud before anything else.
+1. **Checks the PC:**
+   - 64-bit CPU, 8 GB RAM, free space (40 GB needed), Secure Boot;
+   - **BitLocker:** on by default on many Windows 11 laptops. The assistant guides suspending it; the installer can't resize an encrypted drive.
+   - **Intel RST/RAID disk mode:** common on laptops, and Linux can't see the disk in it. The assistant gives guided steps to switch to AHCI safely, including the Windows safe-boot trick so Windows still starts.
+   - **Fast Startup and hibernation:** turned off with permission, so the Windows drive is safe to resize and read.
+2. **Backs up:** strongly recommends a full backup to an external drive or cloud storage. Skipping needs an explicit "I understand".
 3. **Collects what to carry over** (user picks):
-   - Documents, Desktop, Pictures, Music, Videos, Downloads
-   - Browser bookmarks
-   - Wallpaper
-   - Wi-Fi network names (passwords only if the user agrees)
-   - A list of installed programs, which first boot maps to built-in apps, Flatpak or web-app equivalents
+   - Documents, Desktop, Pictures, Music, Videos, Downloads;
+   - browser bookmarks (Edge, Chrome, Firefox);
+   - wallpaper and fonts;
+   - Wi-Fi networks (passwords only if ticked);
+   - printers;
+   - a list of installed programs, mapped to built-in apps, Flatpak or web apps, with a clear "no Linux version: keep Windows beside it" where needed.
    
-   Passwords stay with the user's password manager or browser sync and are never exported by the assistant.
-4. **Makes the install USB** with the downloaded image, verified by checksum.
-5. **Turns off Windows Fast Startup** (with permission) so the Windows drive can be read safely afterwards.
+   Passwords are never exported. They stay with the user's password manager or browser sync.
+4. **Makes the install USB:** downloads the image, verifies its checksum and signature, then writes the stick after a warning that the stick will be erased.
 
-**Installer (boots from the USB):**
-- **Try it** without installing (live session).
-- **Install beside Windows:** dual boot. Windows is shrunk safely and nothing is deleted.
-- **Replace Windows:** only after a typed confirmation that names the disk, plus a check that a backup exists.
-- Creates btrfs with snapshots, sets up the user account, and on first boot imports the files the assistant collected (or reads them from the Windows partition).
+### 8.4 From another Linux
+- **Ubuntu (and Ubuntu-based, such as Mint):**
+  - *Quick path:* `apt install noapp-desktop` adds No-App OS as a login session; files, apps and settings stay.
+  - *Clean path:* the installer replaces the system and keeps the home folder.
+- **Other distributions (Fedora, Debian, Arch and others):** the installer detects them and offers:
+  - *Install beside it*, or
+  - *Replace it and keep my files*, which imports the home folder, Firefox and Chrome profiles, Wi-Fi networks from NetworkManager, and optionally SSH keys (off by default).
+- On ext4, the first-run assistant explains that full-system undo needs btrfs and offers the smaller-scope undo from 5.2.
 
-Proposal for the installer engine: **Calamares** (brandable, used by many distros, supports dual boot). Alternative: Ubuntu's own installer. *Builder's call after a spike.*
+### 8.5 Installing: choices and every hard case
+**Choices:**
+- **Try**: no changes.
+- **Install beside** (recommended for first-timers): a slider splits the space, and the old OS is shrunk safely.
+- **Replace**: enabled only after typing the disk's name and confirming the backup step.
+- **Advanced**: manual partitioning for experts.
 
-### 8.3 Migration safety rules
+**Order of work is chosen so a failure at any point leaves a bootable computer:**
+1. **Checks first, all read-only.** Disk health (SMART), filesystem clean (Windows chkdsk state), BitLocker suspended, hibernation off, enough space.
+2. **The only risky step is the resize.** It is done with journalled tools before anything else is written; the bootloader is not touched yet.
+3. **Copying and set-up.** Each stage is recorded in a progress journal on the new partition. Stages are idempotent, so the installer can **resume** from where it stopped.
+4. **The bootloader is written last.** Windows Boot Manager is never removed; No-App OS adds its own entry and keeps a fallback.
+
+| Case | What happens |
+|---|---|
+| On battery | Installing needs the charger or more than 50% battery. Below that, Install is disabled with a plain explanation. If unplugged mid-install, it pauses at the next safe point and asks to plug in. |
+| Power cut or forced restart during install | Before the bootloader step, Windows boots exactly as before. Booting the USB again offers **Resume**, using the progress journal. A power cut during the resize is protected by the resize tool's journal; the check on next boot repairs it before going on. |
+| Lid closed or idle | The installer blocks sleep and screen lock until it finishes. |
+| Stick pulled out | Pauses with "Put the USB stick back in" and resumes. |
+| Disk errors found | Stops before changing anything and explains (for example "Run chkdsk in Windows first"). |
+| BitLocker still on | Can't resize; offers to boot back to Windows with steps. |
+| Intel RST mode | The disk isn't visible; shows the guided fix. |
+| Secure Boot or the TPM complains after install | Signed boot chain; recovery steps shown in plain words. |
+| Install fails for any other reason | Rolls back to the state before the risky step where possible, saves a log to the USB stick, and explains the next step. |
+
+**At the end:** "Restart into No-App OS. Remove the USB stick when the screen goes dark." On first boot, the files collected by the migration assistant are imported in the background, with progress shown and the computer usable meanwhile.
+
+### 8.6 Switching between operating systems
+- A themed start-up menu shows Windows (or the other Linux) and No-App OS, and remembers the last choice. A short timeout means a normal start needs no key press.
+- From No-App OS: "restart into Windows" (by asking, or Settings › Power) restarts once into Windows and comes back to No-App OS next time. This uses a one-time boot entry (UEFI BootNext or grub-reboot).
+- From Windows: the migration assistant can add a "Restart into No-App OS" shortcut.
+- Removing the old OS later is a guided, snapshot-protected step in Settings that gives its space back to No-App OS.
+
+### 8.7 Updates
+- **Default: automatic.** Updates download in the background and install overnight (1–5 AM, adjustable). They never interrupt work, and never force a restart while the user is active.
+- **Safe by design:**
+  1. a snapshot is taken first;
+  2. the update is applied to a new snapshot, while the running system stays untouched;
+  3. the computer switches to it on the next start.
+  
+  If that start fails, the boot menu automatically falls back to the last good snapshot. The previous kernel is always kept.
+- **Power cut during an update:** the running system was never modified. On next start it's still the previous version, a note says "the update didn't finish, I'll try again tonight", and nothing is lost.
+- **Firmware updates** (fwupd/LVFS) only install on charger power, with a clear warning not to turn off.
+- **Choices:** Automatic / Tell me first / Manual. Security fixes can't be paused for more than 14 days without a warning.
+- **Metered connections:** no big downloads on a mobile hotspot or metered Wi-Fi unless allowed. Delta downloads keep sizes small.
+- **Phased roll-out:** new versions go to a small share of users first and pause automatically if failure reports rise.
+- **Major upgrades** (for example the next Ubuntu LTS base): offered, never forced. They run overnight with a full snapshot kept for 30 days, and "go back to the previous version" is one click.
+- **History:** every update is listed, each with "go back to before this update".
+
+### 8.8 Power off, restart, sleep and crashes
+- **Shut down and restart:**
+  - Apps get time to save.
+  - Unsaved work is listed with Save / Don't save.
+  - "Update and shut down" and "Update and restart" appear when updates are waiting.
+- **Session restore:** after any restart, apps, windows, browser tabs and terminal tabs reopen where they were (can be switched off).
+- **Power cut or crash:**
+  - btrfs keeps the filesystem consistent.
+  - Built-in apps autosave drafts every few seconds, and after restart they offer the recovered draft.
+  - A short note explains what happened.
+- **Sleep:** lid close sleeps, with hibernate as a fallback when the battery is very low. The hardware check (8.2) tests sleep and wake before install.
+- **Scheduled restarts** only happen when the computer is idle and plugged in, and are always shown in advance.
+
+### 8.9 Migration and installer safety rules
 - Never delete or overwrite a partition without explicit, specific confirmation.
 - Never touch an encrypted (BitLocker) volume without the user unlocking or suspending it themselves.
-- A failed install must leave Windows bootable.
+- A failed or interrupted install must leave the previous OS bootable.
+- A failed or interrupted update must leave the previous version bootable.
+
+Installer engine: proposal **Calamares** (brandable, used by many distros, supports dual boot and custom modules for the progress journal). The alternative is Ubuntu's own installer. *Builder's call after a spike.*
 
 ## 9. Privacy and business
 - On-device by default. Cloud requests are visible, opt-in and switchable off.
@@ -365,9 +476,9 @@ Proposal for the installer engine: **Calamares** (brandable, used by many distro
 | Phase | What | Install path |
 |---|---|---|
 | 1 | AI core: agentd, tool registry, permission tiers, snapshots, local model; basic shell with dock and ask bar | `apt install` on Ubuntu |
-| 2 | Make, don't install: generated documents, slides, sheets and apps; Office export | Ubuntu |
+| 2 | Make, don't install: generated documents, slides, sheets and apps; Office export | Ubuntu, plus a live-only test ISO for testers |
 | 3 | Full OS feel: built-in apps, control centre, Overview, Bin, lock screen; browser and Flatpak | Ubuntu |
-| 4 | Own OS: branded ISO, Calamares installer, Windows migration assistant | USB installer + Windows assistant |
+| 4 | Own OS: branded ISO with hardware check, installer with resume and every hard case in 8.5, Windows migration assistant, A/B-style updates | USB installer + Windows assistant |
 
 ## 11. Open questions (founder)
 1. Final project name, and a trademark check on it.
