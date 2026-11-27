@@ -88,19 +88,25 @@ impl Service {
                     .collect(),
             ),
             Request::SetTier { action, tier } => match self.executor.set_tier(&action, tier) {
-                Ok(toml) => {
-                    if let Some(path) = &self.policy_path
-                        && crate::tier::save_policy_text(path, &toml).is_err()
-                    {
-                        return Response::Error {
-                            message: "I changed that, but couldn't save it for next time.".into(),
-                        };
-                    }
-                    Response::Done { message: "Saved.".into() }
-                }
+                Ok(toml) => self.save_settings(&toml, "Saved."),
                 Err(e) => Response::Refused { message: e.to_string() },
             },
+            Request::ClearSafeMode => {
+                let toml = self.executor.clear_safe_mode();
+                self.save_settings(&toml, "Thanks. I'll go back to your usual settings.")
+            }
         }
+    }
+
+    fn save_settings(&self, toml: &str, ok: &str) -> Response {
+        if let Some(path) = &self.policy_path
+            && crate::tier::save_policy_text(path, toml).is_err()
+        {
+            return Response::Error {
+                message: "I changed that, but couldn't save it for next time.".into(),
+            };
+        }
+        Response::Done { message: ok.into() }
     }
 
     async fn ask(&self, text: &str) -> Response {

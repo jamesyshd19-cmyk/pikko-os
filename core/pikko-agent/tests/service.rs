@@ -117,3 +117,29 @@ fn new_requests_round_trip() {
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), r);
     }
 }
+
+#[tokio::test]
+async fn safe_mode_is_only_cleared_by_the_users_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.toml");
+    std::fs::write(&path, "not [valid").unwrap();
+    let (policy, notice) = pikko_agent::tier::load_policy(&path);
+    assert!(notice.is_some());
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut svc = service(vec![], &ran);
+    svc.executor = {
+        let mut reg = Registry::new();
+        reg.register(Box::new(Tool1 { name: "audio.set_volume", action: "audio.volume", reads: false, ran: ran.clone() }));
+        Executor::new(policy, reg, Box::new(FallbackUndo::new(dir.path().join("staging"))))
+    };
+    svc.policy_path = Some(path.clone());
+    let ask = || Request::Ask { text: "set volume to 30%".into() };
+    assert!(matches!(svc.handle(ask()).await, Response::NeedsApproval { .. }));
+    // Changing a setting does not end safe mode.
+    svc.handle(Request::SetTier { action: "audio.volume".into(), tier: pikko_agent::Tier::JustDoesIt }).await;
+    assert!(matches!(svc.handle(ask()).await, Response::NeedsApproval { .. }));
+    // Confirming does, and it is saved.
+    assert!(matches!(svc.handle(Request::ClearSafeMode).await, Response::Done { .. }));
+    assert!(matches!(svc.handle(ask()).await, Response::Done { .. }));
+    assert!(!pikko_agent::tier::load_policy(&path).0.is_safe_mode());
+}

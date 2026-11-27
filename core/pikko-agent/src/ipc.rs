@@ -17,6 +17,8 @@ pub enum Request {
     History,
     Tiers,
     SetTier { action: String, tier: Tier },
+    /// The user confirms their settings after damage was found.
+    ClearSafeMode,
     /// Ask to permanently empty the recoverable area (goes through approval).
     EmptyStaging,
     /// The "This device only" switch.

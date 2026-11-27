@@ -55,6 +55,8 @@ enum OnOff {
 
 #[derive(Subcommand)]
 enum TierCmd {
+    /// Confirm your settings after I found them damaged.
+    Ok,
     /// For example: pikko tiers set display.brightness asks_first
     Set { action: String, tier: String },
 }
@@ -158,6 +160,7 @@ fn main() -> ExitCode {
         Cmd::DeviceOnly { state } => Request::SetDeviceOnly { on: matches!(state, OnOff::On) },
         Cmd::History => Request::History,
         Cmd::Tiers { action: None } => Request::Tiers,
+        Cmd::Tiers { action: Some(TierCmd::Ok) } => Request::ClearSafeMode,
         Cmd::Tiers { action: Some(TierCmd::Set { action, tier }) } => {
             let Some(tier) = parse_tier(&tier) else {
                 eprintln!("Pick one of: just_does_it, asks_first, off.");

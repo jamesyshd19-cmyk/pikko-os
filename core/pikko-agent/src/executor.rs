@@ -104,6 +104,12 @@ impl Executor {
         Ok(p.to_toml())
     }
 
+    pub fn clear_safe_mode(&self) -> String {
+        let mut p = self.policy.lock().unwrap();
+        p.clear_safe_mode();
+        p.to_toml()
+    }
+
     pub async fn submit(&self, call: ToolCall, tainted: bool) -> Submit {
         self.purge_expired();
         let Some(tool) = self.registry.get(&call.tool) else {

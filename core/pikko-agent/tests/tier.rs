@@ -133,3 +133,46 @@ mod damaged_settings_file {
         assert_eq!(load_policy(&path).0.tier_for("audio.volume"), Tier::Off);
     }
 }
+
+mod safe_mode {
+    use pikko_agent::tier::{load_policy, save_policy, Policy, Tier};
+
+    #[test]
+    fn an_unreadable_file_is_treated_as_damaged_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, [0xff, 0xfe, 0x00, 0x80]).unwrap(); // not valid UTF-8
+        let (p, notice) = load_policy(&path);
+        assert_eq!(p.tier_for("audio.volume"), Tier::AsksFirst);
+        assert!(notice.is_some());
+        assert!(dir.path().join("policy.toml.broken").exists());
+    }
+
+    #[test]
+    fn safe_mode_survives_set_tier_and_restarts_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(&path, "not [valid").unwrap();
+        let (mut p, _) = load_policy(&path);
+        assert!(p.is_safe_mode());
+        // An ordinary change does not leave safe mode.
+        p.set("audio.volume", Tier::JustDoesIt).unwrap();
+        p.set("display.brightness", Tier::JustDoesIt).unwrap();
+        assert_eq!(p.tier_for("audio.volume"), Tier::AsksFirst);
+        save_policy(&path, &p).unwrap();
+        // Not even after a restart, and not when the broken file is gone.
+        let (again, _) = load_policy(&path);
+        assert_eq!(again.tier_for("audio.volume"), Tier::AsksFirst);
+        // Even the first restart after detection (no new save) keeps it.
+        std::fs::write(&path, "not [valid").unwrap();
+        let _ = load_policy(&path);
+        let (third, _) = load_policy(&path);
+        assert!(third.is_safe_mode());
+        // Only the user's confirmation clears it.
+        let mut p = again;
+        p.clear_safe_mode();
+        assert_eq!(p.tier_for("audio.volume"), Tier::JustDoesIt);
+        save_policy(&path, &p).unwrap();
+        assert!(!load_policy(&path).0.is_safe_mode());
+    }
+}

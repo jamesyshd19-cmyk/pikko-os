@@ -73,6 +73,8 @@ fn must_ask(action: &str) -> bool {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PolicyFile {
     #[serde(default)]
+    safe_mode: bool,
+    #[serde(default)]
     tiers: BTreeMap<String, Tier>,
 }
 
@@ -118,8 +120,17 @@ impl Policy {
         }
         let tier = if tier == Tier::JustDoesIt && must_ask(action) { Tier::AsksFirst } else { tier };
         self.overrides.insert(action.to_string(), tier);
-        self.safe_mode = false;
         Ok(())
+    }
+
+    /// True while settings are being held back after damage; only the user's
+    /// confirmation (`clear_safe_mode`) ends it.
+    pub fn is_safe_mode(&self) -> bool {
+        self.safe_mode
+    }
+
+    pub fn clear_safe_mode(&mut self) {
+        self.safe_mode = false;
     }
 
     /// Reads the user's file entry by entry. A bad entry is skipped (and
@@ -127,6 +138,7 @@ impl Policy {
     pub fn from_toml(text: &str) -> Result<Policy, PolicyError> {
         let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| PolicyError::Parse(e.to_string()))?;
         let mut policy = Policy::defaults();
+        policy.safe_mode = doc.get("safe_mode").and_then(|v| v.as_bool()).unwrap_or(false);
         let Some(tiers) = doc.get("tiers").and_then(|t| t.as_table()) else {
             return Ok(policy);
         };
@@ -147,7 +159,7 @@ impl Policy {
     }
 
     pub fn to_toml(&self) -> String {
-        let file = PolicyFile { tiers: self.overrides.clone() };
+        let file = PolicyFile { safe_mode: self.safe_mode, tiers: self.overrides.clone() };
         toml::to_string(&file).unwrap_or_default()
     }
 
@@ -171,9 +183,12 @@ impl Policy {
 pub fn load_policy(path: &std::path::Path) -> (Policy, Option<String>) {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(_) => return (Policy::defaults(), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Policy::defaults(), None),
+        // Anything else (unreadable bytes, permissions) is damage, not "no file".
+        Err(_) => String::new(),
     };
-    if let Ok(p) = Policy::from_toml(&text) {
+    let readable = path.exists() && std::fs::read_to_string(path).is_ok();
+    if readable && let Ok(p) = Policy::from_toml(&text) {
         return (p, None);
     }
     let _ = std::fs::rename(path, sibling(path, "broken"));
@@ -181,10 +196,14 @@ pub fn load_policy(path: &std::path::Path) -> (Policy, Option<String>) {
         .map_err(|_| ())
         .and_then(|t| Policy::from_toml(&t).map_err(|_| ()))
     {
+        // Put the good copy back as the real file, so the next start finds it.
+        let _ = save_policy(path, &p);
         return (p, Some("Your permission settings were damaged, so I restored your last saved settings.".into()));
     }
     let mut p = Policy::defaults();
     p.safe_mode = true;
+    // Remember it on disk, so a restart can't quietly forget it.
+    let _ = save_policy(path, &p);
     (p, Some("Your permission settings were damaged and no saved copy exists, so I'll ask before every change until you set them again.".into()))
 }
 
