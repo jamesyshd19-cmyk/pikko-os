@@ -182,3 +182,18 @@ async fn device_only_survives_a_restart() {
     svc.handle(Request::SetDeviceOnly { on: false }).await;
     assert!(!load_device_only(&file));
 }
+
+#[tokio::test]
+async fn at_most_five_calls_run_per_reply_and_the_rest_are_reported() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let calls: Vec<ToolCall> = (0..7).map(|_| call("audio.set_volume")).collect();
+    let svc = service(calls, &ran);
+    match svc.handle(Request::Ask { text: "why is my laptop slow".into() }).await {
+        Response::Done { message } => {
+            assert!(message.to_lowercase().contains("not run"), "{message}");
+            assert!(message.contains('2'), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(ran.load(SeqCst), 5);
+}
