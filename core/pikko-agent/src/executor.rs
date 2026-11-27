@@ -81,6 +81,15 @@ impl Executor {
         self.registry.schemas()
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+
+    fn purge_expired(&self) {
+        let ttl = self.ttl;
+        self.pending.lock().unwrap().retain(|_, p| p.created.elapsed() <= ttl);
+    }
+
     pub fn reads_untrusted(&self, tool: &str) -> bool {
         self.registry.get(tool).map(|t| t.reads_untrusted()).unwrap_or(false)
     }
@@ -96,6 +105,7 @@ impl Executor {
     }
 
     pub async fn submit(&self, call: ToolCall, tainted: bool) -> Submit {
+        self.purge_expired();
         let Some(tool) = self.registry.get(&call.tool) else {
             return Submit::Refused("I don't know how to do that.".into());
         };
@@ -173,8 +183,12 @@ impl Executor {
             }
             Err(e) => {
                 // Put things back as they were; the change didn't finish.
-                let _ = self.undo.restore(&snapshot).await;
-                Err(ExecError::Tool(e.to_string()))
+                match self.undo.restore(&snapshot).await {
+                    Ok(()) => Err(ExecError::Tool(e.to_string())),
+                    Err(r) => Err(ExecError::Tool(format!(
+                        "{e} I also couldn't put things back the way they were: {r}"
+                    ))),
+                }
             }
         }
     }

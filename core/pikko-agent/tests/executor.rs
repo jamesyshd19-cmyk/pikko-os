@@ -40,6 +40,7 @@ struct FakeUndo {
     fail: Arc<AtomicBool>,
     before_count: Arc<AtomicUsize>,
     restore_count: Arc<AtomicUsize>,
+    restore_fail: Arc<AtomicBool>,
 }
 
 impl FakeUndo {
@@ -49,6 +50,7 @@ impl FakeUndo {
             fail: Arc::new(AtomicBool::new(false)),
             before_count: Arc::new(AtomicUsize::new(0)),
             restore_count: Arc::new(AtomicUsize::new(0)),
+            restore_fail: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -70,6 +72,9 @@ impl UndoStore for FakeUndo {
     }
     async fn restore(&self, _: &Snapshot) -> Result<(), UndoError> {
         self.restore_count.fetch_add(1, SeqCst);
+        if self.restore_fail.load(SeqCst) {
+            return Err(UndoError::Failed("disk error".into()));
+        }
         Ok(())
     }
 }
@@ -269,4 +274,49 @@ async fn a_plan_that_needs_undo_is_never_automatic() {
     let exec = Executor::new(Policy::defaults(), reg, Box::new(FakeUndo::new()));
     assert!(matches!(exec.submit(call("audio.risky"), false).await, Submit::NeedsApproval { .. }));
     assert_eq!(applied.load(SeqCst), 0);
+}
+
+struct FailingTool;
+
+#[async_trait]
+impl Tool for FailingTool {
+    fn name(&self) -> &'static str { "storage.fail" }
+    fn action(&self) -> &'static str { "storage.delete" }
+    fn schema(&self) -> Value { json!({"type":"object"}) }
+    async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+        Ok(ActionPlan { action: "storage.delete".into(), summary: "Fail".into(), details: vec![], needs_undo: true })
+    }
+    async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+        Err(ToolError::Failed("it broke".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_rollback_is_reported_not_swallowed() {
+    let mut reg = Registry::new();
+    reg.register(Box::new(FailingTool));
+    let undo = FakeUndo::new();
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo.clone()));
+    let id = match exec.submit(call("storage.fail"), false).await {
+        Submit::NeedsApproval { id, .. } => id,
+        _ => panic!(),
+    };
+    undo.restore_fail.store(true, SeqCst);
+    let msg = exec.approve(id).await.unwrap_err().to_string();
+    assert!(msg.contains("it broke"), "{msg}");
+    assert!(msg.contains("couldn't put things back"), "{msg}");
+    assert_eq!(undo.restore_count.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn expired_requests_are_purged() {
+    let f = fixture();
+    let exec = f.exec.with_approval_ttl(Duration::from_millis(10));
+    for _ in 0..3 {
+        exec.submit(call("storage.cleanup"), false).await;
+    }
+    assert_eq!(exec.pending_count(), 3);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    exec.submit(call("storage.cleanup"), false).await;
+    assert_eq!(exec.pending_count(), 1);
 }
