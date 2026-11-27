@@ -5,6 +5,7 @@ pub mod router;
 pub mod secrets;
 pub mod tier;
 pub mod tool;
+pub mod tools;
 pub mod undo;
 
 pub use tier::{Policy, PolicyError, Tier};

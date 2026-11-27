@@ -162,14 +162,14 @@ impl FallbackUndo {
     }
 }
 
-fn percent_from_brightness(out: &str) -> Option<String> {
+pub(crate) fn percent_from_brightness(out: &str) -> Option<String> {
     // `brightnessctl -m` prints: device,class,current,percent%,max
     let field = out.lines().next()?.split(',').nth(3)?;
     let digits = field.trim().trim_end_matches('%');
     digits.parse::<u32>().ok().map(|n| n.to_string())
 }
 
-fn percent_from_volume(out: &str) -> Option<String> {
+pub(crate) fn percent_from_volume(out: &str) -> Option<String> {
     // `wpctl get-volume` prints: Volume: 0.35 [MUTED]
     let v: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
     Some(((v * 100.0).round() as u32).to_string())

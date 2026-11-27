@@ -1,0 +1,27 @@
+//! The built-in tools.
+
+pub mod audio;
+pub mod display;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::tool::{Registry, ToolError};
+use crate::undo::CommandRunner;
+
+/// Reads a whole-number argument, or explains in plain words what is missing.
+pub(crate) fn int_arg(args: &Value, key: &str, what: &str) -> Result<i64, ToolError> {
+    args.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| ToolError::BadArgs(format!("I need to know {what}.")))
+}
+
+pub fn default_registry(runner: Arc<dyn CommandRunner>, staging: PathBuf) -> Registry {
+    let _ = &staging;
+    let mut reg = Registry::new();
+    display::register(&mut reg, runner.clone());
+    audio::register(&mut reg, runner);
+    reg
+}
