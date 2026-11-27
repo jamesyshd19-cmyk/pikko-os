@@ -229,6 +229,29 @@ Under the hood: the Wayland compositor's output management (wlr-output-managemen
 | Startup apps | See and control what starts at login | 3 |
 | Date and time | Automatic, time zone, 12 or 24 hours | 1 |
 
+#### 7.7.1 Command bar (keyboard launcher)
+A launcher that opens from anywhere with Super+Space. It matches the feature set of power launchers such as Raycast, Alfred and Spotlight, with its own original design.
+
+| Feature | What it does | Phase |
+|---|---|---|
+| Universal search | Apps, files, settings, made things, contacts and menu items of the current app, ranked by use | 1 |
+| Inline calculator | Maths, percentages, units, time zones, dates ("days until 14 Jan") and currency (live rates when online) | 1 |
+| System commands | Lock, sleep, restart, shut down, empty Bin, toggle dark mode, Wi-Fi or Bluetooth; destructive ones follow the permission tiers | 1 |
+| Clipboard history | Text, links, images, colours and files; pin and search; never stores items copied from password managers; per-app exclusions | 3 |
+| Snippets | Text expansion anywhere (";addr" becomes the shop address), with placeholders for date and clipboard | 3 |
+| Quick links | Saved searches and URLs with a typed argument ("Wikipedia …", "Train PNR …") | 3 |
+| Window management | Halves, thirds, quarters, maximise, centre, next or previous screen, restore, saved layouts, all with hotkeys | 3 |
+| AI chat and AI commands | Chat in the bar; one-key commands on the current selection (fix spelling, summarise, translate, explain), following the same local and cloud rules | 2 |
+| Hotkeys and aliases | Any command, app or link can get a keyboard shortcut or a short alias | 3 |
+| Floating notes | A small always-on-top note opened from the bar | 3 |
+| Focus sessions | Timed focus that holds notifications and can block distracting sites | 3 |
+| Colour picker | Pick any pixel on screen and copy it as HEX or RGB | 3 |
+| Screenshot search | Finds text inside screenshots, recognised on the device | 3 |
+| Calendar and reminders | Today's schedule and "join meeting"; create reminders by typing | 3 |
+| Emoji and symbols | Search and insert, including the ₹ sign and Tamil characters | 3 |
+| Script commands | Users' own scripts as commands, run through the same permission tiers | 3 |
+| Extensions store | Community extensions (weather, train PNR, UPI QR, timers...) sandboxed, asking before network or file access, reviewed before listing | 4 |
+
 ### 7.8 Keeping it safe and healthy
 
 | Area | What users get | Phase |
