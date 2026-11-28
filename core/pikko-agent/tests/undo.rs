@@ -53,7 +53,7 @@ fn fallback_cannot_undo_app_install() {
 #[tokio::test]
 async fn fallback_remembers_previous_setting() {
     let runner = FakeRunner::new("Volume: 0.35");
-    let store = FallbackUndo::new("/tmp/none".into()).with_runner(Arc::new(runner.clone()));
+    let store = FallbackUndo::new("/tmp/none".into()).with_platform(pikko_agent::platform::Platform::Linux).with_runner(Arc::new(runner.clone()));
     let snap = store.before(&plan("audio.volume", "Set volume", vec![])).await.unwrap();
     match &snap.kind {
         SnapshotKind::Setting { key, previous } => {
@@ -185,13 +185,13 @@ async fn symlinked_parents_and_special_files_are_refused_or_skipped() {
 #[tokio::test]
 async fn undoing_a_mute_really_unmutes_and_a_muted_start_stays_muted() {
     let runner = FakeRunner::new("Volume: 0.35");
-    let store = FallbackUndo::new("/tmp/none".into()).with_runner(Arc::new(runner.clone()));
+    let store = FallbackUndo::new("/tmp/none".into()).with_platform(pikko_agent::platform::Platform::Linux).with_runner(Arc::new(runner.clone()));
     let snap = store.before(&plan("audio.volume", "Mute the sound", vec![])).await.unwrap();
     store.restore(&snap).await.unwrap();
     assert_eq!(runner.calls().last().unwrap(), &vec!["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
 
     let runner = FakeRunner::new("Volume: 0.20 [MUTED]");
-    let store = FallbackUndo::new("/tmp/none".into()).with_runner(Arc::new(runner.clone()));
+    let store = FallbackUndo::new("/tmp/none".into()).with_platform(pikko_agent::platform::Platform::Linux).with_runner(Arc::new(runner.clone()));
     let snap = store.before(&plan("audio.volume", "Set volume", vec![])).await.unwrap();
     store.restore(&snap).await.unwrap();
     let calls = runner.calls();
@@ -202,7 +202,7 @@ async fn undoing_a_mute_really_unmutes_and_a_muted_start_stays_muted() {
 fn routed(runner: &FakeRunner, tmp: &std::path::Path) -> RoutedUndo {
     RoutedUndo::new(
         Box::new(BtrfsSnapper { runner: Arc::new(runner.clone()) }),
-        Box::new(FallbackUndo::new(tmp.join("staging")).with_runner(Arc::new(runner.clone()))),
+        Box::new(FallbackUndo::new(tmp.join("staging")).with_platform(pikko_agent::platform::Platform::Linux).with_runner(Arc::new(runner.clone()))),
     )
 }
 

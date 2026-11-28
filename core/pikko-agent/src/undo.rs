@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::platform::Platform;
 use crate::tool::ActionPlan;
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +20,9 @@ pub enum UndoError {
     Failed(String),
     #[error("{0}")]
     Unavailable(String),
+    /// A helper program isn't installed. `detail` is the text shown as usual.
+    #[error("{detail}")]
+    CommandMissing { prog: String, detail: String },
     /// This restore point can never be used (files gone, or a conflict the user
     /// must sort out), so it is skipped from now on.
     #[error("{0}")]
@@ -71,7 +75,14 @@ impl CommandRunner for SystemRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| UndoError::Failed(format!("I couldn't start {prog} ({e})")))?;
+            .map_err(|e| {
+                let detail = format!("I couldn't start {prog} ({e})");
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    UndoError::CommandMissing { prog: prog.to_string(), detail }
+                } else {
+                    UndoError::Failed(detail)
+                }
+            })?;
         // Read output on its own thread so a chatty program can't fill the pipe.
         let mut stdout = child.stdout.take().expect("piped");
         let reader = std::thread::spawn(move || {
@@ -133,6 +144,7 @@ pub struct FakeRunner {
     output: String,
     calls: Arc<Mutex<Vec<Vec<String>>>>,
     fail: Arc<Mutex<bool>>,
+    missing: Option<String>,
     delay: Duration,
 }
 
@@ -140,6 +152,12 @@ impl FakeRunner {
     pub fn new(output: &str) -> Self {
         FakeRunner { output: output.to_string(), ..Default::default() }
     }
+    /// Pretends this program isn't installed.
+    pub fn with_missing(mut self, prog: &str) -> Self {
+        self.missing = Some(prog.to_string());
+        self
+    }
+
     /// Makes every command take this long, like a stuck program.
     pub fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
@@ -157,6 +175,14 @@ impl CommandRunner for FakeRunner {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError> {
         self.calls.lock().unwrap().push(argv.iter().map(|s| s.to_string()).collect());
         std::thread::sleep(self.delay);
+        if let Some(prog) = &self.missing
+            && argv.first() == Some(&prog.as_str())
+        {
+            return Err(UndoError::CommandMissing {
+                prog: prog.clone(),
+                detail: format!("I couldn't start {prog} (No such file or directory (os error 2))"),
+            });
+        }
         if *self.fail.lock().unwrap() {
             return Err(UndoError::Failed("The command failed".into()));
         }
@@ -219,16 +245,23 @@ pub struct FallbackUndo {
     pub staging_dir: PathBuf,
     runner: Option<Arc<dyn CommandRunner>>,
     file_roots: Option<RootsFn>,
+    platform: Platform,
 }
 
 impl FallbackUndo {
     pub fn new(staging_dir: PathBuf) -> Self {
-        FallbackUndo { staging_dir, runner: None, file_roots: None }
+        FallbackUndo { staging_dir, runner: None, file_roots: None, platform: Platform::current() }
     }
 
     /// Lets the store read and put back display and sound settings.
     pub fn with_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
         self.runner = Some(runner);
+        self
+    }
+
+    /// Which system's commands to use for settings (defaults to this one).
+    pub fn with_platform(mut self, platform: Platform) -> Self {
+        self.platform = platform;
         self
     }
 
@@ -245,28 +278,22 @@ impl FallbackUndo {
         self
     }
 
+    /// Turns "helper not installed" into the plain hint for this platform.
+    fn explain_missing(&self, e: UndoError) -> UndoError {
+        match &e {
+            UndoError::CommandMissing { prog, .. } => match self.platform.missing_tool_hint(prog) {
+                Some(hint) => UndoError::Unavailable(hint.into()),
+                None => e,
+            },
+            _ => e,
+        }
+    }
+
     fn runner(&self) -> Result<&Arc<dyn CommandRunner>, UndoError> {
         self.runner
             .as_ref()
             .ok_or_else(|| UndoError::Unavailable("I can't read the current setting".into()))
     }
-}
-
-pub(crate) fn percent_from_brightness(out: &str) -> Option<String> {
-    // `brightnessctl -m` prints: device,class,current,percent%,max
-    let field = out.lines().next()?.split(',').nth(3)?;
-    let digits = field.trim().trim_end_matches('%');
-    digits.parse::<u32>().ok().map(|n| n.to_string())
-}
-
-pub(crate) fn is_muted(out: &str) -> bool {
-    out.contains("[MUTED]")
-}
-
-pub(crate) fn percent_from_volume(out: &str) -> Option<String> {
-    // `wpctl get-volume` prints: Volume: 0.35 [MUTED]
-    let v: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.0).round() as u32).to_string())
 }
 
 #[async_trait]
@@ -292,20 +319,25 @@ impl UndoStore for FallbackUndo {
                 SnapshotKind::Files { staged }
             }
             a if a.starts_with("display.") => {
-                let out = run_command(self.runner()?, &["brightnessctl", "-m"]).await?;
-                let previous = percent_from_brightness(&out).ok_or_else(|| {
+                let argv = self.platform.brightness_get();
+                let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+                let out = run_command(self.runner()?, &refs)
+                    .await
+                    .map_err(|e| self.explain_missing(e))?;
+                let previous = self.platform.parse_brightness(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current brightness".into())
                 })?;
-                SnapshotKind::Setting { key: plan.action.clone(), previous }
+                SnapshotKind::Setting { key: plan.action.clone(), previous: previous.to_string() }
             }
             a if a.starts_with("audio.") => {
-                let out =
-                    run_command(self.runner()?, &["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]).await?;
-                let previous = percent_from_volume(&out).ok_or_else(|| {
+                let argv = self.platform.volume_get();
+                let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+                let out = run_command(self.runner()?, &refs).await?;
+                let (percent, muted) = self.platform.parse_volume(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current volume".into())
                 })?;
                 // Remember the mute switch too, so Undo really unmutes.
-                let previous = if is_muted(&out) { format!("{previous} muted") } else { previous };
+                let previous = if muted { format!("{percent} muted") } else { percent.to_string() };
                 SnapshotKind::Setting { key: plan.action.clone(), previous }
             }
             _ => {
@@ -332,15 +364,20 @@ impl UndoStore for FallbackUndo {
             }
             SnapshotKind::Setting { key, previous } => {
                 let runner = self.runner()?;
+                let run = |argv: Vec<String>| async move {
+                    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+                    run_command(runner, &refs).await
+                };
                 if key.starts_with("display.") {
-                    run_command(runner, &["brightnessctl", "set", &format!("{previous}%")]).await?;
+                    let percent: u32 = previous.parse().unwrap_or(0);
+                    run(self.platform.brightness_set(percent))
+                        .await
+                        .map_err(|e| self.explain_missing(e))?;
                 } else if key.starts_with("audio.") {
                     let muted = previous.ends_with(" muted");
-                    let percent = previous.trim_end_matches(" muted");
-                    let v: f64 = percent.parse::<f64>().unwrap_or(0.0) / 100.0;
-                    run_command(runner, &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v:.2}")]).await?;
-                    let flag = if muted { "1" } else { "0" };
-                    run_command(runner, &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", flag]).await?;
+                    let percent: u32 = previous.trim_end_matches(" muted").parse().unwrap_or(0);
+                    run(self.platform.volume_set(percent)).await?;
+                    run(self.platform.mute_set(muted)).await?;
                 }
                 Ok(())
             }

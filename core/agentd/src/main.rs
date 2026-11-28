@@ -14,7 +14,8 @@ use pikko_agent::model::{
 use pikko_agent::secrets::{MemoryStore, SecretStore};
 use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
-use pikko_agent::tools::{default_registry, registry_for_home};
+use pikko_agent::platform::Platform;
+use pikko_agent::tools::{default_registry, registry_for};
 use pikko_agent::undo::{load_file_snapshots, CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
 use pikko_agent::{Executor, Policy};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -82,9 +83,11 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         fake::seed_home(&home)?;
         let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
         let fake_home = home.clone();
-        let registry = registry_for_home(runner.clone(), staging.clone(), Some(home));
+        let registry = registry_for(Platform::Linux, runner.clone(), staging.clone(), Some(home));
         let staging_for_history = staging.clone();
+        // The pretend system answers in the Linux formats on every machine.
         let undo = FallbackUndo::new(staging)
+            .with_platform(Platform::Linux)
             .with_runner(runner)
             .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&fake_home)));
         let chooser = ModelChooser::new(

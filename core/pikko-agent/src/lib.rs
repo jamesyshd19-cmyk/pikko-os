@@ -2,6 +2,7 @@ pub mod executor;
 pub mod guard;
 pub mod ipc;
 pub mod model;
+pub mod platform;
 pub mod router;
 pub mod secrets;
 pub mod service;

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use pikko_agent::tools::default_registry;
+use pikko_agent::platform::Platform;
+use pikko_agent::tools::default_registry_for;
 use pikko_agent::undo::{CommandRunner, FakeRunner, run_command_with};
 use pikko_agent::{Outcome, Registry};
 use serde_json::{Value, json};
@@ -9,7 +10,7 @@ const BRIGHTNESS_50: &str = "intel_backlight,backlight,500,50%,1000";
 
 fn setup(output: &str) -> (Registry, FakeRunner) {
     let runner = FakeRunner::new(output);
-    let reg = default_registry(Arc::new(runner.clone()), "/tmp/pikko-test-staging".into());
+    let reg = default_registry_for(Platform::Linux, Arc::new(runner.clone()), "/tmp/pikko-test-staging".into());
     (reg, runner)
 }
 
@@ -105,7 +106,7 @@ async fn brightness_never_goes_below_five_percent() {
 async fn a_slow_command_does_not_stall_other_work() {
     use std::time::{Duration, Instant};
     let runner = FakeRunner::new("").with_delay(Duration::from_millis(400));
-    let reg = Arc::new(default_registry(Arc::new(runner), "/tmp/pikko-test-staging".into()));
+    let reg = Arc::new(default_registry_for(Platform::Linux, Arc::new(runner), "/tmp/pikko-test-staging".into()));
     let slow = {
         let reg = reg.clone();
         tokio::spawn(async move {

@@ -3,17 +3,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::int_arg;
+use super::{int_arg, run_argv, tool_error};
+use crate::platform::Platform;
 use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
-use crate::undo::{CommandRunner, run_command, percent_from_volume};
+use crate::undo::CommandRunner;
 
 const ACTION: &str = "audio.volume";
-const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
-pub fn register(reg: &mut Registry, runner: Arc<dyn CommandRunner>) {
-    reg.register(Box::new(SetVolume { runner: runner.clone() }));
-    reg.register(Box::new(AdjustVolume { runner: runner.clone() }));
-    reg.register(Box::new(Mute { runner }));
+pub fn register(reg: &mut Registry, platform: Platform, runner: Arc<dyn CommandRunner>) {
+    reg.register(Box::new(SetVolume { platform, runner: runner.clone() }));
+    reg.register(Box::new(AdjustVolume { platform, runner: runner.clone() }));
+    reg.register(Box::new(Mute { platform, runner }));
 }
 
 fn plan_for(summary: String) -> ActionPlan {
@@ -24,18 +24,23 @@ fn volume_plan(percent: i64) -> ActionPlan {
     plan_for(format!("Set volume to {percent}%"))
 }
 
-async fn apply_percent(runner: &Arc<dyn CommandRunner>, plan: &ActionPlan) -> Result<Outcome, ToolError> {
-    let p: f64 = plan
+async fn apply_percent(
+    platform: Platform,
+    runner: &Arc<dyn CommandRunner>,
+    plan: &ActionPlan,
+) -> Result<Outcome, ToolError> {
+    let p: u32 = plan
         .summary
         .rsplit(' ')
         .next()
         .and_then(|s| s.trim_end_matches('%').parse().ok())
         .ok_or_else(|| ToolError::Failed("I lost track of the volume".into()))?;
-    run_command(runner, &["wpctl", "set-volume", SINK, &format!("{:.2}", p / 100.0)]).await.map_err(|e| ToolError::Failed(e.to_string()))?;
+    run_argv(runner, platform.volume_set(p)).await.map_err(|e| tool_error(platform, e, None))?;
     Ok(Outcome::Done { message: plan.summary.clone() })
 }
 
 struct SetVolume {
+    platform: Platform,
     runner: Arc<dyn CommandRunner>,
 }
 
@@ -52,11 +57,12 @@ impl Tool for SetVolume {
         Ok(volume_plan(p.clamp(0, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(&self.runner, plan).await
+        apply_percent(self.platform, &self.runner, plan).await
     }
 }
 
 struct AdjustVolume {
+    platform: Platform,
     runner: Arc<dyn CommandRunner>,
 }
 
@@ -70,18 +76,23 @@ impl Tool for AdjustVolume {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let delta = int_arg(args, "delta", "how much louder or quieter you want the sound")?;
-        let out = run_command(&self.runner, &["wpctl", "get-volume", SINK]).await.map_err(|_| ToolError::Failed("I couldn't read the current volume.".into()))?;
-        let current: i64 = percent_from_volume(&out)
-            .and_then(|s| s.parse().ok())
+        let out = run_argv(&self.runner, self.platform.volume_get())
+            .await
+            .map_err(|e| tool_error(self.platform, e, Some("I couldn't read the current volume.")))?;
+        let current: i64 = self
+            .platform
+            .parse_volume(&out)
+            .map(|(p, _)| i64::from(p))
             .ok_or_else(|| ToolError::Failed("I couldn't read the current volume.".into()))?;
         Ok(volume_plan((current + delta.clamp(-100, 100)).clamp(0, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(&self.runner, plan).await
+        apply_percent(self.platform, &self.runner, plan).await
     }
 }
 
 struct Mute {
+    platform: Platform,
     runner: Arc<dyn CommandRunner>,
 }
 
@@ -102,7 +113,9 @@ impl Tool for Mute {
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         let on = plan.summary == "Mute the sound";
-        run_command(&self.runner, &["wpctl", "set-mute", SINK, if on { "1" } else { "0" }]).await.map_err(|e| ToolError::Failed(e.to_string()))?;
+        run_argv(&self.runner, self.platform.mute_set(on))
+            .await
+            .map_err(|e| tool_error(self.platform, e, None))?;
         Ok(Outcome::Done { message: plan.summary.clone() })
     }
 }

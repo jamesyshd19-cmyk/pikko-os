@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use pikko_agent::tools::default_registry;
-use pikko_agent::tools::registry_for_home;
+use pikko_agent::platform::Platform;
+use pikko_agent::tools::registry_for;
 use pikko_agent::undo::{FakeRunner, FallbackUndo, load_file_snapshots};
 use pikko_agent::{Executor, Policy, Submit, Tier, ToolCall};
 use serde_json::json;
@@ -35,8 +36,9 @@ fn env() -> Env {
 
 fn executor(e: &Env, policy: Policy) -> Executor {
     let runner: Arc<dyn pikko_agent::undo::CommandRunner> = Arc::new(e.runner.clone());
-    let reg = registry_for_home(runner.clone(), e.staging.clone(), Some(e.home.clone()));
+    let reg = registry_for(Platform::Linux, runner.clone(), e.staging.clone(), Some(e.home.clone()));
     let undo = FallbackUndo::new(e.staging.clone())
+        .with_platform(Platform::Linux)
         .with_runner(runner)
         .with_file_roots(pikko_agent::tools::storage::cleanup_roots(&e.home));
     Executor::new(policy, reg, Box::new(undo))
