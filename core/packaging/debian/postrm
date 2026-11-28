@@ -1,0 +1,6 @@
+#!/bin/sh
+# Removing or purging Pikko never touches anyone's home folder: files in
+# ~/.local/share/pikko (the recoverable area and undo history) and settings in
+# ~/.config/pikko belong to the user and stay where they are.
+set -e
+exit 0

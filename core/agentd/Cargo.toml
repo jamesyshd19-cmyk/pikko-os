@@ -15,3 +15,25 @@ uuid = "~1.29"
 
 [dev-dependencies]
 tempfile = "~3.27"
+
+[package.metadata.deb]
+name = "pikko"
+maintainer = "Arunachalam Kalimuthu <arunabimanyu7@gmail.com>"
+copyright = "2026 Pikko OS contributors"
+license-file = ["../packaging/copyright", "0"]
+extended-description = """\
+Pikko's AI core: agentd turns plain-words requests into typed actions, \
+asks before risky changes, keeps everything undoable, and talks to a local \
+model or your own OpenRouter key. Includes the pikko command."""
+section = "utils"
+priority = "optional"
+depends = "$auto"
+recommends = "brightnessctl, wireplumber"
+suggests = "snapper"
+maintainer-scripts = "../packaging/debian/"
+assets = [
+  ["target/release/agentd", "usr/bin/", "755"],
+  ["target/release/pikko", "usr/bin/", "755"],
+  ["../packaging/pikko-agentd.service", "usr/lib/systemd/user/", "644"],
+  ["../README.md", "usr/share/doc/pikko/README.md", "644"],
+]

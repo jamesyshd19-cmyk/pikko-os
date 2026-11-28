@@ -23,10 +23,32 @@ It still feels like a real operating system: wallpaper, windows, a dock, a contr
 
 ## Status
 
-**Design stage.** Nothing is installable yet.
+**Early preview.** The AI core (`agentd`) and the `pikko` command work on Ubuntu: permission tiers, ask-first approvals, undo, brightness, volume and "free up space". The desktop shell is next.
 
+- AI core: [`core/`](core/)
 - Design: [`docs/design/2026-11-27-pikko-os-design.md`](docs/design/2026-11-27-pikko-os-design.md)
 - Concept page: open [`prototype/concept.html`](prototype/concept.html) in a browser
+
+## Install on Ubuntu (early preview)
+
+The AI core (`agentd`) and the `pikko` command install on top of Ubuntu 26.04 LTS. Your files, apps and settings stay as they are.
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pikkoos.github.io/pikko-os/pikko-archive-keyring.gpg | sudo tee /etc/apt/keyrings/pikko.gpg >/dev/null
+printf 'Types: deb\nURIs: https://pikkoos.github.io/pikko-os\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/pikko.gpg\n' | sudo tee /etc/apt/sources.list.d/pikko.sources
+sudo apt update && sudo apt install pikko
+```
+
+Then log out and in again (or run `systemctl --user start pikko-agentd`) and try:
+
+```sh
+pikko ask "brightness up"
+pikko ask "free up space"     # shows exactly what it would move and waits for: pikko approve <id>
+pikko undo
+```
+
+Removing Pikko (`sudo apt purge pikko`) never touches your files or settings.
 
 ## Roadmap
 

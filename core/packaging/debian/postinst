@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    # Start agentd for every user at their next login. Nothing is started or
+    # restarted now, so a running assistant is never interrupted mid-request.
+    systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || true
+    echo "Pikko is installed. It starts at your next login, or now with: systemctl --user start pikko-agentd"
+fi
+exit 0

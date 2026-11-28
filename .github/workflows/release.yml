@@ -1,0 +1,91 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in Ubuntu 26.04, then install and test in a clean image
+        run: |
+          docker build -f core/docker/package.Dockerfile -t pikko-pkg .
+          docker run --rm pikko-pkg
+          id=$(docker create pikko-pkg)
+          docker cp "$id:/debs" ./debs
+          docker rm "$id"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: debs/*.deb
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: debs
+      - name: Build the signed apt repository
+        env:
+          SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
+        run: |
+          set -eu
+          sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils gnupg
+          mkdir -p site/pool/main/p/pikko
+          cp debs/*.deb site/pool/main/p/pikko/
+          cd site
+          for arch in amd64 arm64; do
+            mkdir -p "dists/stable/main/binary-$arch"
+            apt-ftparchive --arch "$arch" packages pool > "dists/stable/main/binary-$arch/Packages"
+            gzip -9kf "dists/stable/main/binary-$arch/Packages"
+          done
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=Pikko \
+            -o APT::FTPArchive::Release::Label=Pikko \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o "APT::FTPArchive::Release::Architectures=amd64 arm64" \
+            -o APT::FTPArchive::Release::Components=main \
+            release dists/stable > dists/stable/Release
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --quiet --import
+          gpg --batch --yes --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --yes --clearsign -o dists/stable/InRelease dists/stable/Release
+          gpg --batch --export > pikko-archive-keyring.gpg
+          rm -rf "$GNUPGHOME"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Attach the packages to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" debs/*.deb \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Pikko $GITHUB_REF_NAME" \
+            --notes "Install on Ubuntu: see the README. This release contains the Pikko AI core (agentd) and the pikko command."

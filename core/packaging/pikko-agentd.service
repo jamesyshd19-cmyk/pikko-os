@@ -1,0 +1,11 @@
+[Unit]
+Description=Pikko assistant
+Documentation=https://github.com/pikkoos/pikko-os
+
+[Service]
+ExecStart=/usr/bin/agentd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
