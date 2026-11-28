@@ -89,7 +89,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let undo = FallbackUndo::new(staging)
             .with_platform(Platform::Linux)
             .with_runner(runner)
-            .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&fake_home)));
+            .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots_for(Platform::Linux, &fake_home)));
         let chooser = ModelChooser::new(
             Arc::new(OpenAiCompatClient::local("http://127.0.0.1:1/v1".into(), "none")),
             cloud_url,

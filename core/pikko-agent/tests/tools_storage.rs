@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use pikko_agent::platform::Platform;
 use pikko_agent::tools::storage::{StorageCleanup, StorageEmptyStaging, human_size, purge_staging};
 use pikko_agent::undo::FallbackUndo;
 use pikko_agent::{Executor, Outcome, Policy, Registry, Submit, Tool, ToolCall};
@@ -45,7 +46,7 @@ async fn plans_only_old_installers_and_cache() {
     write(&e.home.join(".cache/thumbs/a.bin"), &[0u8; 2000]);
     write(&e.home.join(".local/share/Trash/files/junk.iso"), b"junk");
 
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = tool.plan(&json!({})).await.unwrap();
     let d = plan.details.join("\n");
     assert!(d.contains("old.deb"));
@@ -69,7 +70,7 @@ async fn symlink_out_of_downloads_is_ignored() {
     std::os::unix::fs::symlink("/etc/hosts", e.home.join("Downloads/hosts.iso")).unwrap();
     write(&e.home.join("Downloads/old.iso"), b"x");
     age(&e.home.join("Downloads/old.iso"), 60);
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = tool.plan(&json!({})).await.unwrap();
     let d = plan.details.join("\n");
     assert!(d.contains("old.iso"));
@@ -85,7 +86,7 @@ async fn cache_symlink_to_elsewhere_is_ignored() {
     fs::create_dir_all(e.home.join(".cache")).unwrap();
     std::os::unix::fs::symlink(e.home.join("Documents"), e.home.join(".cache/docs")).unwrap();
     write(&e.home.join(".cache/real/a"), b"a");
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = tool.plan(&json!({})).await.unwrap();
     assert_eq!(plan.details.len(), 1);
     assert!(plan.details[0].ends_with(".cache/real"));
@@ -95,7 +96,7 @@ async fn cache_symlink_to_elsewhere_is_ignored() {
 async fn nothing_to_clean_is_said_plainly() {
     let e = env();
     fs::create_dir_all(&e.home).unwrap();
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let err = tool.plan(&json!({})).await.unwrap_err();
     assert!(err.to_string().contains("nothing"));
 }
@@ -105,7 +106,7 @@ async fn dotdot_paths_rejected() {
     let e = env();
     write(&e.home.join("Documents/report.pdf"), b"report");
     fs::create_dir_all(e.home.join("Downloads")).unwrap();
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let mut plan = pikko_agent::ActionPlan {
         action: "storage.delete".into(),
         summary: "Free up 1 B (1 item)".into(),
@@ -130,7 +131,7 @@ async fn apply_then_undo_restores_everything() {
     write(&e.home.join(".local/share/Trash/files/junk.iso"), b"trash-bytes");
 
     let mut reg = Registry::new();
-    reg.register(Box::new(StorageCleanup::new(e.home.clone(), e.staging.clone())));
+    reg.register(Box::new(StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux)));
     let exec = Executor::new(
         Policy::defaults(),
         reg,
@@ -162,7 +163,7 @@ async fn apply_stages_instead_of_deleting_when_snapshots_do_the_undo() {
     let e = env();
     write(&e.home.join("Downloads/old.deb"), b"deb-bytes");
     age(&e.home.join("Downloads/old.deb"), 40);
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = tool.plan(&json!({})).await.unwrap();
     let out = tool.apply(&plan, &json!({})).await.unwrap();
     assert!(matches!(out, Outcome::Done { .. }));
@@ -197,7 +198,7 @@ async fn special_files_are_never_planned_or_moved() {
     write(&e.home.join(".local/share/Trash/files/junk.iso"), b"j");
     let fifo = e.home.join(".local/share/Trash/files/pipe");
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = tool.plan(&json!({})).await.unwrap();
     assert_eq!(plan.details.len(), 1);
     // Even if a plan names it, apply leaves it alone.
@@ -214,7 +215,7 @@ async fn apply_rejects_paths_reached_through_a_symlinked_folder() {
     write(&e.home.join("Documents/keep.iso"), b"k");
     fs::create_dir_all(e.home.join("Downloads")).unwrap();
     std::os::unix::fs::symlink(e.home.join("Documents"), e.home.join("Downloads/docs")).unwrap();
-    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone());
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
     let plan = pikko_agent::ActionPlan {
         action: "storage.delete".into(),
         summary: "x".into(),
@@ -296,4 +297,61 @@ async fn empty_staging_refuses_paths_that_are_not_batches() {
     plan.details = vec![format!("{} (1 B)", e.home.join("Documents").display())];
     assert!(matches!(tool.apply(&plan, &json!({})).await.unwrap(), Outcome::Refused { .. }));
     assert!(e.home.join("Documents/a.txt").exists());
+}
+
+#[tokio::test]
+async fn mac_plans_dmg_pkg_caches_and_trash_but_never_preferences() {
+    let e = env();
+    write(&e.home.join("Downloads/old.dmg"), b"d");
+    age(&e.home.join("Downloads/old.dmg"), 40);
+    write(&e.home.join("Downloads/old.pkg"), b"p");
+    age(&e.home.join("Downloads/old.pkg"), 40);
+    write(&e.home.join("Downloads/new.dmg"), b"n");
+    write(&e.home.join("Library/Caches/x/blob"), &[0u8; 100]);
+    write(&e.home.join("Library/Preferences/com.apple.finder.plist"), b"prefs");
+    write(&e.home.join("Library/Application Support/app/data"), b"data");
+    write(&e.home.join(".Trash/junk.iso"), b"j");
+    write(&e.home.join(".cache/linux-only/a"), b"l");
+
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Mac);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    let d = plan.details.join("\n");
+    assert!(d.contains("old.dmg") && d.contains("old.pkg"), "{d}");
+    assert!(d.contains("Library/Caches/x"), "{d}");
+    assert!(d.contains(".Trash/junk.iso"), "{d}");
+    assert!(!d.contains("new.dmg"), "{d}");
+    assert!(!d.contains("Preferences") && !d.contains("Application Support"), "{d}");
+    assert!(!d.contains("linux-only"), "{d}");
+    assert_eq!(plan.details.len(), 4);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mac_symlink_in_the_trash_is_ignored() {
+    let e = env();
+    write(&e.home.join("Documents/keep.txt"), b"keep");
+    fs::create_dir_all(e.home.join(".Trash")).unwrap();
+    std::os::unix::fs::symlink(e.home.join("Documents"), e.home.join(".Trash/docs")).unwrap();
+    write(&e.home.join(".Trash/real.iso"), b"r");
+    let tool = StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Mac);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 1);
+    assert!(plan.details[0].ends_with("real.iso"));
+}
+
+#[test]
+fn cleanup_roots_follow_the_platform() {
+    use pikko_agent::tools::storage::cleanup_roots_for;
+    let e = env();
+    for d in ["Downloads", "Library/Caches", ".Trash", "Library/Preferences", ".cache", ".local/share/Trash/files"] {
+        fs::create_dir_all(e.home.join(d)).unwrap();
+    }
+    let names = |roots: Vec<PathBuf>| -> Vec<String> {
+        roots.iter().map(|r| r.strip_prefix(&e.home).unwrap().display().to_string()).collect()
+    };
+    assert_eq!(names(cleanup_roots_for(Platform::Mac, &e.home)), ["Downloads", "Library/Caches", ".Trash"]);
+    assert_eq!(
+        names(cleanup_roots_for(Platform::Linux, &e.home)),
+        ["Downloads", ".cache", ".local/share/Trash/files"]
+    );
 }

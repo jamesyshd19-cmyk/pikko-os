@@ -1,12 +1,22 @@
 //! Everything that differs between operating systems: the exact command lines,
 //! how their output is read, and plain-words hints for missing helpers.
 
+use std::path::{Path, PathBuf};
+
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Linux,
     Mac,
+}
+
+/// The three folders the cleanup tool may touch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleanupDirs {
+    pub downloads: PathBuf,
+    pub cache: PathBuf,
+    pub trash: PathBuf,
 }
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -110,6 +120,23 @@ impl Platform {
                 "-e".into(),
                 format!("set volume output muted {on}"),
             ],
+        }
+    }
+
+    // ---------------------------------------------------------- cleanup
+
+    pub fn cleanup_dirs(&self, home: &Path) -> CleanupDirs {
+        match self {
+            Platform::Linux => CleanupDirs {
+                downloads: home.join("Downloads"),
+                cache: home.join(".cache"),
+                trash: home.join(".local/share/Trash/files"),
+            },
+            Platform::Mac => CleanupDirs {
+                downloads: home.join("Downloads"),
+                cache: home.join("Library/Caches"),
+                trash: home.join(".Trash"),
+            },
         }
     }
 

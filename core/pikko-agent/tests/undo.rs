@@ -260,7 +260,7 @@ async fn allowed_folders_are_worked_out_on_each_call() {
     fs::create_dir_all(&home).unwrap();
     let h = home.clone();
     let store = FallbackUndo::new(tmp.path().join("staging"))
-        .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&h)));
+        .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots_for(pikko_agent::platform::Platform::Linux, &h)));
     // The cache folder appears only after the store was created.
     let cache = home.join(".cache");
     fs::create_dir_all(cache.join("thumbs")).unwrap();

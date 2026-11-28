@@ -40,7 +40,7 @@ fn executor(e: &Env, policy: Policy) -> Executor {
     let undo = FallbackUndo::new(e.staging.clone())
         .with_platform(Platform::Linux)
         .with_runner(runner)
-        .with_file_roots(pikko_agent::tools::storage::cleanup_roots(&e.home));
+        .with_file_roots(pikko_agent::tools::storage::cleanup_roots_for(Platform::Linux, &e.home));
     Executor::new(policy, reg, Box::new(undo))
 }
 
