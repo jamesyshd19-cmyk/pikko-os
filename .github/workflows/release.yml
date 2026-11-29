@@ -31,8 +31,38 @@ jobs:
           name: deb-${{ matrix.arch }}
           path: debs/*.deb
 
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Test on Apple Silicon
+        working-directory: core
+        run: cargo test --workspace --locked
+      - name: Build both Mac targets and pack them
+        working-directory: core
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p ../dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --workspace --target "$target"
+            stage="$(mktemp -d)"
+            cp "target/$target/release/agentd" "target/$target/release/pikko" README.md ../LICENSE "$stage/"
+            tar -C "$stage" -czf "../dist/pikko-$version-$target.tar.gz" .
+          done
+          cd ../dist && shasum -a 256 ./*.tar.gz | tee SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS-macos.txt
+
   publish:
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -47,6 +77,10 @@ jobs:
           pattern: deb-*
           merge-multiple: true
           path: debs
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: mac
       - name: Build the signed apt repository
         env:
           SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
@@ -85,7 +119,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" debs/*.deb \
+          gh release create "$GITHUB_REF_NAME" debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt \
             --repo "$GITHUB_REPOSITORY" \
             --title "Pikko $GITHUB_REF_NAME" \
-            --notes "Install on Ubuntu: see the README. This release contains the Pikko AI core (agentd) and the pikko command."
+            --notes "Ubuntu: sudo apt install pikko (see the README). Mac: brew install pikkoos/tap/pikko. Contains the Pikko AI core (agentd) and the pikko command."

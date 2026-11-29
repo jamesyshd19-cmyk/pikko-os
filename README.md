@@ -23,7 +23,7 @@ It still feels like a real operating system: wallpaper, windows, a dock, a contr
 
 ## Status
 
-**Early preview.** The AI core (`agentd`) and the `pikko` command work on Ubuntu: permission tiers, ask-first approvals, undo, brightness, volume and "free up space". The desktop shell is next.
+**Early preview.** The AI core (`agentd`) and the `pikko` command work on Ubuntu and, as an assistant, on Mac: permission tiers, ask-first approvals, undo, brightness, volume and "free up space". The desktop shell is next.
 
 - AI core: [`core/`](core/)
 - Design: [`docs/design/2026-11-27-pikko-os-design.md`](docs/design/2026-11-27-pikko-os-design.md)
@@ -49,6 +49,17 @@ pikko undo
 ```
 
 Removing Pikko (`sudo apt purge pikko`) never touches your files or settings.
+
+## Install on Mac (assistant only)
+
+On a Mac, Pikko runs as an assistant beside macOS: volume, brightness, "free up space" with approval and undo, your own OpenRouter key kept in the Keychain. It does not replace macOS.
+
+```sh
+brew install pikkoos/tap/pikko
+brew services start pikko        # starts now and at every login
+brew install brightness          # optional: lets Pikko change screen brightness
+pikko ask "turn the volume down"
+```
 
 ## Roadmap
 
