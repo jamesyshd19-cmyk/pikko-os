@@ -59,8 +59,25 @@ fn ubuntu(on: Option<bool>) -> u8 {
     }
     if !std::path::Path::new("/usr/bin/unattended-upgrade").exists() {
         println!("unattended-upgrades isn't installed, so nothing updates on its own. Install it with: sudo apt install unattended-upgrades");
+    } else if let Some(period) = periodic_setting()
+        && period != "1"
+    {
+        println!(
+            "Ubuntu's daily automatic upgrades are not on (APT::Periodic::Unattended-Upgrade is \"{}\"). Turn them on with: sudo dpkg-reconfigure -plow unattended-upgrades",
+            strip_control(&period, false)
+        );
     }
     0
+}
+
+/// APT::Periodic::Unattended-Upgrade from `apt-config dump` ("0" when unset),
+/// or None if apt-config can't be run.
+fn periodic_setting() -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/apt-config").arg("dump").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(updates::unattended_upgrade_period(&String::from_utf8_lossy(&out.stdout)).unwrap_or_else(|| "0".into()))
 }
 
 fn mac(on: Option<bool>) -> u8 {
