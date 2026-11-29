@@ -310,20 +310,15 @@ fn start_mac_updater(upgrading: Arc<AtomicBool>) {
         eprintln!("Automatic updates are unavailable: I couldn't find the home folder.");
         return;
     };
-    let Some(brew) = updates::find_brew(&|p: &Path| p.exists()) else {
-        eprintln!("Automatic updates are off: Homebrew wasn't found.");
-        return;
-    };
-    // Only an agentd that Homebrew installed updates itself through Homebrew.
+    // Only an agentd that Homebrew installed updates itself, and through the
+    // Homebrew that installed it (a Mac can have both /opt/homebrew and
+    // /usr/local): the canonical path (Cellar) first, then the path as run.
     let exe = std::env::current_exe().ok();
-    let from_brew = exe.iter().any(|e| {
-        updates::installed_by_brew(e, &brew)
-            || std::fs::canonicalize(e).is_ok_and(|c| updates::installed_by_brew(&c, &brew))
-    });
-    if !from_brew {
+    let candidates = exe.iter().flat_map(|e| [std::fs::canonicalize(e).ok(), Some(e.clone())]).flatten();
+    let Some(brew) = candidates.filter_map(|e| updates::brew_for_exe(&e)).find(|b| b.exists()) else {
         eprintln!("Automatic updates are off: this agentd wasn't installed by Homebrew.");
         return;
-    }
+    };
     let current = Version::current();
     let url = debug_env_or("PIKKO_RELEASES_URL", updates::LATEST_RELEASE_URL);
     let source = match GithubLatest::new(url, &current.to_string()) {

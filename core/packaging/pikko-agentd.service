@@ -4,9 +4,12 @@ Documentation=https://github.com/pikkoos/pikko-os
 
 [Service]
 ExecStart=/usr/bin/agentd
-# agentd exits with code 75 on purpose after an update replaced it, so the
-# new version starts (on-failure would also catch 75; always covers both).
+# agentd exits with code 75 on purpose after an update replaced it.
+# Restart=always starts the new version, and SuccessExitStatus keeps that
+# from being logged as a failure. (A stale unit with Restart=on-failure and
+# no SuccessExitStatus also restarts on 75.)
 Restart=always
+SuccessExitStatus=75
 RestartSec=2
 
 [Install]

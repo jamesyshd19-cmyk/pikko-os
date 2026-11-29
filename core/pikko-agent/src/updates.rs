@@ -359,16 +359,18 @@ pub trait Runner: Send + Sync {
     fn run(&self, inv: &Invocation) -> Result<String, String>;
 }
 
-/// Brew in one of the two standard places, never from PATH.
-pub fn find_brew(exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    BREW_PLACES.iter().map(PathBuf::from).find(|p| exists(p))
-}
-
-/// True when `exe` lives in this brew's `opt/pikko` or `Cellar/pikko`, so a
-/// developer build or a copy elsewhere never runs brew.
-pub fn installed_by_brew(exe: &Path, brew: &Path) -> bool {
-    let Some(prefix) = brew.parent().and_then(Path::parent) else { return false };
-    exe.starts_with(prefix.join("opt/pikko")) || exe.starts_with(prefix.join("Cellar/pikko"))
+/// The brew of the Homebrew that installed `exe`: the prefix is the path up
+/// to `Cellar/pikko/...` or `opt/pikko/...`, and only the two standard
+/// prefixes are accepted. A Mac with both Homebrews uses the right one.
+pub fn brew_for_exe(exe: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = exe.components().collect();
+    let at = parts.windows(2).position(|w| {
+        let (a, b) = (w[0].as_os_str(), w[1].as_os_str());
+        (a == "Cellar" || a == "opt") && b == "pikko"
+    })?;
+    let prefix: PathBuf = parts[..at].iter().collect();
+    let brew = prefix.join("bin/brew");
+    BREW_PLACES.iter().any(|p| Path::new(p) == brew).then_some(brew)
 }
 
 /// `brew list --versions pikko`, to confirm what is installed after an upgrade.

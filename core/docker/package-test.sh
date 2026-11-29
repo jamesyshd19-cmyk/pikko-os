@@ -52,7 +52,8 @@ while running "$PID"; do
     sleep 1
 done
 grep -q "A new version of agentd was installed" /tmp/pk/log || fail "no restart log line"
-grep -q "^Restart=always" /usr/lib/systemd/user/pikko-agentd.service || fail "unit does not restart on a clean exit"
+grep -q "^Restart=always" /usr/lib/systemd/user/pikko-agentd.service || fail "unit does not restart after an update"
+grep -q "^SuccessExitStatus=75" /usr/lib/systemd/user/pikko-agentd.service || fail "unit logs the update restart as a failure"
 
 # Purge must leave the user's data untouched.
 BEFORE=$(cd /home/tester && find .local/share/pikko .config/pikko -type f 2>/dev/null -exec sha256sum {} + | sort)

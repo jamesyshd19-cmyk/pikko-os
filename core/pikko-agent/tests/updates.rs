@@ -254,15 +254,6 @@ async fn a_slow_server_times_out() {
 // ------------------------------------------------------------ brew
 
 #[test]
-fn brew_is_found_in_the_two_standard_places_only() {
-    let only = |want: &'static str| move |p: &Path| p == Path::new(want);
-    assert_eq!(find_brew(&only("/opt/homebrew/bin/brew")), Some(PathBuf::from("/opt/homebrew/bin/brew")));
-    assert_eq!(find_brew(&only("/usr/local/bin/brew")), Some(PathBuf::from("/usr/local/bin/brew")));
-    assert_eq!(find_brew(&|_| true), Some(PathBuf::from("/opt/homebrew/bin/brew")));
-    assert_eq!(find_brew(&|_| false), None);
-}
-
-#[test]
 fn the_upgrade_command_is_fixed() {
     let inv = brew_upgrade(PathBuf::from("/opt/homebrew/bin/brew"));
     assert_eq!(inv.program, PathBuf::from("/opt/homebrew/bin/brew"));
@@ -298,15 +289,18 @@ fn installed_versions_are_read_from_brew_list() {
 }
 
 #[test]
-fn only_a_homebrew_installed_agentd_updates_itself() {
-    let brew = Path::new("/opt/homebrew/bin/brew");
-    assert!(installed_by_brew(Path::new("/opt/homebrew/opt/pikko/bin/agentd"), brew));
-    assert!(installed_by_brew(Path::new("/opt/homebrew/Cellar/pikko/0.2.0/bin/agentd"), brew));
-    assert!(!installed_by_brew(Path::new("/Users/a/code/pikko-os/core/target/debug/agentd"), brew));
-    assert!(!installed_by_brew(Path::new("/opt/homebrew/opt/pikko-other/bin/agentd"), brew));
-    assert!(!installed_by_brew(Path::new("/usr/local/opt/pikko/bin/agentd"), brew), "another prefix");
-    let intel = Path::new("/usr/local/bin/brew");
-    assert!(installed_by_brew(Path::new("/usr/local/opt/pikko/bin/agentd"), intel));
+fn brew_comes_from_the_prefix_that_installed_agentd() {
+    // A Mac can have both Homebrews; use the one that owns this agentd.
+    let b = |exe: &str| brew_for_exe(Path::new(exe));
+    assert_eq!(b("/opt/homebrew/Cellar/pikko/0.2.0/bin/agentd"), Some(PathBuf::from("/opt/homebrew/bin/brew")));
+    assert_eq!(b("/opt/homebrew/opt/pikko/bin/agentd"), Some(PathBuf::from("/opt/homebrew/bin/brew")));
+    assert_eq!(b("/usr/local/Cellar/pikko/0.2.0/bin/agentd"), Some(PathBuf::from("/usr/local/bin/brew")));
+    assert_eq!(b("/usr/local/opt/pikko/bin/agentd"), Some(PathBuf::from("/usr/local/bin/brew")));
+    // Not a Homebrew install, or not one of the two standard prefixes.
+    assert_eq!(b("/Users/a/code/pikko-os/core/target/release/agentd"), None);
+    assert_eq!(b("/opt/homebrew/Cellar/pikko-other/1.0.0/bin/agentd"), None);
+    assert_eq!(b("/home/x/.linuxbrew/Cellar/pikko/0.2.0/bin/agentd"), None);
+    assert_eq!(b("/tmp/opt/pikko/bin/agentd"), None);
 }
 
 #[test]
