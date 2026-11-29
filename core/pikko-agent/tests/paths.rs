@@ -9,19 +9,14 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString>
 }
 
 #[test]
-fn mac_uses_the_private_per_user_temp_folder() {
-    let got = default_socket_from(Platform::Mac, &env(&[("TMPDIR", "/var/folders/ab/cd/T/"), ("HOME", "/Users/me")]));
-    assert_eq!(got.unwrap(), PathBuf::from("/var/folders/ab/cd/T/pikko/agentd.sock"));
-}
-
-#[test]
-fn mac_falls_back_to_library_caches_when_tmpdir_is_missing_or_too_long() {
+fn mac_daemon_and_terminal_agree_with_or_without_tmpdir() {
+    // brew services starts agentd through launchd, which usually has no TMPDIR,
+    // while the user's terminal does. Both must land on the same socket.
     let want = PathBuf::from("/Users/me/Library/Caches/pikko/agentd.sock");
-    let got = default_socket_from(Platform::Mac, &env(&[("HOME", "/Users/me")]));
-    assert_eq!(got.unwrap(), want);
-    let long = format!("/var/folders/{}/T", "x".repeat(100));
-    let got = default_socket_from(Platform::Mac, &env(&[("TMPDIR", &long), ("HOME", "/Users/me")]));
-    assert_eq!(got.unwrap(), want);
+    let terminal = default_socket_from(Platform::Mac, &env(&[("TMPDIR", "/var/folders/ab/cd/T/"), ("HOME", "/Users/me")]));
+    let launchd = default_socket_from(Platform::Mac, &env(&[("HOME", "/Users/me")]));
+    assert_eq!(terminal.unwrap(), want);
+    assert_eq!(launchd.unwrap(), want);
 }
 
 #[test]
@@ -30,8 +25,8 @@ fn mac_gives_a_plain_error_when_even_the_fallback_is_too_long() {
     let err = default_socket_from(Platform::Mac, &env(&[("HOME", &home)])).unwrap_err();
     assert_eq!(err, SocketPathError::TooLong);
     assert!(err.to_string().contains("too long"));
-    // No HOME and no TMPDIR: nowhere to put it.
-    assert_eq!(default_socket_from(Platform::Mac, &env(&[])).unwrap_err(), SocketPathError::NotFound);
+    // No HOME: nowhere to put it, even if TMPDIR is set.
+    assert_eq!(default_socket_from(Platform::Mac, &env(&[("TMPDIR", "/tmp")])).unwrap_err(), SocketPathError::NotFound);
 }
 
 #[test]

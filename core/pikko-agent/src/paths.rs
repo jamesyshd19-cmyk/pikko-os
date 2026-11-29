@@ -22,9 +22,9 @@ fn fits(path: &std::path::Path) -> bool {
 
 /// Works out the default socket for `platform` from environment lookups.
 ///
-/// Linux: `$XDG_RUNTIME_DIR/pikko/agentd.sock`. Mac: `$TMPDIR/pikko/agentd.sock`
-/// (a private per-user folder), or `~/Library/Caches/pikko/agentd.sock` when
-/// `TMPDIR` is unset or too long.
+/// Linux: `$XDG_RUNTIME_DIR/pikko/agentd.sock`.
+/// Mac: `~/Library/Caches/pikko/agentd.sock` (a per-user folder; the daemon
+/// creates `pikko/` as 0700 and the socket as 0600).
 pub fn default_socket_from(
     platform: Platform,
     env: &dyn Fn(&str) -> Option<OsString>,
@@ -35,12 +35,8 @@ pub fn default_socket_from(
             .map(|d| PathBuf::from(d).join("pikko").join("agentd.sock"))
             .ok_or(SocketPathError::NotFound),
         Platform::Mac => {
-            if let Some(tmp) = non_empty("TMPDIR") {
-                let path = PathBuf::from(tmp).join("pikko").join("agentd.sock");
-                if fits(&path) {
-                    return Ok(path);
-                }
-            }
+            // Not TMPDIR: launchd (brew services) usually starts agentd without it
+            // while the user's terminal has it, and both must find the same socket.
             let home = non_empty("HOME").ok_or(SocketPathError::NotFound)?;
             let path = PathBuf::from(home).join("Library/Caches/pikko/agentd.sock");
             if fits(&path) { Ok(path) } else { Err(SocketPathError::TooLong) }
