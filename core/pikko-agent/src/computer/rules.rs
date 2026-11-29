@@ -26,10 +26,11 @@ pub enum Verdict {
 }
 
 /// Apps and windows the assistant never sees and never targets.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NeverShow {
     pub bundle_ids: Vec<String>,
+    /// Display names of the same apps, so opening them by name is refused too.
+    pub app_names: Vec<String>,
     /// A window whose title contains any of these (any capitals) is hidden.
     pub title_words: Vec<String>,
 }
@@ -46,15 +47,44 @@ impl Default for NeverShow {
             ]
             .map(String::from)
             .to_vec(),
+            app_names: ["1Password", "Bitwarden", "KeePassXC", "Keychain Access", "Passwords"]
+                .map(String::from)
+                .to_vec(),
             title_words: vec!["Private".into(), "Incognito".into()],
         }
     }
 }
 
 impl NeverShow {
-    /// Reads the editable file (`~/.config/pikko/never-show.toml`). Missing keys keep the defaults.
+    /// Reads the editable file (`~/.config/pikko/never-show.toml`). Entries are added
+    /// to the built-in list, which always stays.
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|_| "The never-show list isn't written correctly.".to_string())
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Raw {
+            bundle_ids: Vec<String>,
+            app_names: Vec<String>,
+            title_words: Vec<String>,
+        }
+        fn merge(base: &mut Vec<String>, extra: Vec<String>) {
+            for x in extra {
+                if !base.iter().any(|b| b.eq_ignore_ascii_case(&x)) {
+                    base.push(x);
+                }
+            }
+        }
+        let raw: Raw = toml::from_str(text)
+            .map_err(|_| "The never-show list isn't written correctly.".to_string())?;
+        let mut me = Self::default();
+        merge(&mut me.bundle_ids, raw.bundle_ids);
+        merge(&mut me.app_names, raw.app_names);
+        merge(&mut me.title_words, raw.title_words);
+        Ok(me)
+    }
+
+    pub fn hides_app_name(&self, name: &str) -> bool {
+        let n = name.trim().trim_end_matches(".app").trim();
+        self.app_names.iter().any(|a| a.eq_ignore_ascii_case(n))
     }
 
     pub fn hides(&self, e: &Element) -> bool {
@@ -117,6 +147,9 @@ pub fn judge(
         ComputerAction::Click { target: Target::Element(_), .. } if target.is_none() => {
             return reject("I can't find that on screen.");
         }
+        ComputerAction::OpenApp { name } if never_show.hides_app_name(name) => {
+            return reject("I'm not allowed to use that app or window.");
+        }
         _ => {}
     }
 
@@ -145,6 +178,21 @@ pub fn judge(
         && word_regex(RISKY_WORDS).is_match(&e.name)
     {
         return Verdict::AskFirst { preview: format!("Click \"{}\"", e.name) };
+    }
+    // Enter or space on a focused button is the same as clicking it.
+    if let ComputerAction::Press { combo } = action
+        && (combo == "enter" || combo == "space")
+        && let Some(f) = focused
+        && word_regex(RISKY_WORDS).is_match(&f.name)
+    {
+        return Verdict::AskFirst { preview: format!("Press {combo} on \"{}\"", f.name) };
+    }
+    if let ComputerAction::Click { target: Target::Point(p), .. } = action
+        && target.is_none()
+    {
+        return Verdict::AskFirst {
+            preview: format!("I can't tell what is under the pointer at ({:.0}, {:.0}).", p.x, p.y),
+        };
     }
     Verdict::Allow
 }

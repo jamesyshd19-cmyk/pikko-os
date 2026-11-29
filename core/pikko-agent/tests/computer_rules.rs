@@ -87,7 +87,7 @@ fn offscreen_point_rejected() {
     let a = ComputerAction::Click { target: Target::Point(Point { x: 5000.0, y: 10.0 }), button: Button::Left, count: 1 };
     assert!(matches!(judge(&a, None, None, &screens(), &NeverShow::default()), Verdict::Reject { .. }));
     let on = ComputerAction::Click { target: Target::Point(Point { x: 50.0, y: 10.0 }), button: Button::Left, count: 1 };
-    assert_eq!(judge(&on, None, None, &screens(), &NeverShow::default()), Verdict::Allow);
+    assert!(matches!(judge(&on, None, None, &screens(), &NeverShow::default()), Verdict::AskFirst { .. }));
     let d = ComputerAction::Drag { from: Point { x: 1.0, y: 1.0 }, to: Point { x: -4.0, y: 1.0 } };
     assert!(matches!(judge(&d, None, None, &screens(), &NeverShow::default()), Verdict::Reject { .. }));
 }
@@ -127,4 +127,50 @@ fn parse_maps_known_tools() {
 fn risky_words_match_whole_words_only() {
     assert!(matches!(judge_click(&el("AXButton", "Order now")), Verdict::AskFirst { .. }));
     assert_eq!(judge_click(&el("AXButton", "Border")), Verdict::Allow);
+}
+
+#[test]
+fn open_never_show_app_rejected() {
+    for name in ["1Password", "keepassxc", "Keychain Access"] {
+        let a = ComputerAction::OpenApp { name: name.into() };
+        assert!(matches!(judge(&a, None, None, &screens(), &NeverShow::default()), Verdict::Reject { .. }), "{name}");
+    }
+    let ok = ComputerAction::OpenApp { name: "Notes".into() };
+    assert_eq!(judge(&ok, None, None, &screens(), &NeverShow::default()), Verdict::Allow);
+}
+
+#[test]
+fn enter_on_focused_send_asks_first() {
+    let f = el("AXButton", "Send");
+    for combo in ["enter", "space"] {
+        let a = ComputerAction::Press { combo: combo.into() };
+        let v = judge(&a, None, Some(&f), &screens(), &NeverShow::default());
+        assert!(matches!(v, Verdict::AskFirst { ref preview } if preview.contains("Send")), "{combo}");
+    }
+    let a = ComputerAction::Press { combo: "tab".into() };
+    assert_eq!(judge(&a, None, Some(&f), &screens(), &NeverShow::default()), Verdict::Allow);
+}
+
+#[test]
+fn enter_in_plain_text_field_allowed() {
+    let f = el("AXTextField", "Search");
+    let a = ComputerAction::Press { combo: "enter".into() };
+    assert_eq!(judge(&a, None, Some(&f), &screens(), &NeverShow::default()), Verdict::Allow);
+}
+
+#[test]
+fn point_click_with_unknown_target_asks_first() {
+    let a = ComputerAction::Click { target: Target::Point(Point { x: 50.0, y: 10.0 }), button: Button::Left, count: 1 };
+    let v = judge(&a, None, None, &screens(), &NeverShow::default());
+    assert_eq!(v, Verdict::AskFirst { preview: "I can't tell what is under the pointer at (50, 10).".into() });
+}
+
+#[test]
+fn user_never_show_entries_keep_the_defaults() {
+    let ns = NeverShow::from_toml("bundle_ids = [\"com.example.vault\"]\napp_names = [\"Vault\"]").unwrap();
+    assert!(ns.bundle_ids.contains(&"com.example.vault".to_string()));
+    assert!(ns.bundle_ids.contains(&"com.1password.1password".to_string()));
+    assert!(ns.app_names.contains(&"Vault".to_string()));
+    assert!(ns.app_names.contains(&"1Password".to_string()));
+    assert!(ns.title_words.contains(&"Incognito".to_string()));
 }
