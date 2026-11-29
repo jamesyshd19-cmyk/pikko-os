@@ -7,8 +7,47 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+# bash -eo pipefail for every run step, so a failing command in a pipe fails the step.
+defaults:
+  run:
+    shell: bash
 jobs:
+  # The tag must be v + the workspace version: vX.Y.Z is a release,
+  # vX.Y.Z-suffix a pre-release (GitHub only: no apt, no Homebrew tap).
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: sh core/packaging/release/check-tag.sh "$GITHUB_REF_NAME" core/Cargo.toml > "$RUNNER_TEMP/tag.out" && cat "$RUNNER_TEMP/tag.out" >> "$GITHUB_OUTPUT"
+
+  # Nothing is published unless every test job and both builds pass.
+  test-linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: clippy
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Release scripts
+        working-directory: .
+        run: |
+          sh core/packaging/brew/bump-formula-test.sh
+          sh core/packaging/brew/verify-formula-test.sh
+          sh core/packaging/release/check-tag-test.sh
+          sh core/packaging/release/workflow-test.sh
+
   build:
+    needs: version
     strategy:
       matrix:
         include:
@@ -32,15 +71,20 @@ jobs:
           path: debs/*.deb
 
   build-macos:
+    needs: version
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
       - name: Test on Apple Silicon
         working-directory: core
         run: cargo test --workspace --locked
+      - name: Lint
+        working-directory: core
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build both Mac targets and pack them
         working-directory: core
         run: |
@@ -62,7 +106,8 @@ jobs:
             dist/SHA256SUMS-macos.txt
 
   publish:
-    needs: [build, build-macos]
+    needs: [version, test-linux, build, build-macos]
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -72,6 +117,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: deb-*
@@ -81,14 +127,30 @@ jobs:
         with:
           name: mac
           path: mac
+      - name: Put this release and the previous two in the pool (for rollback)
+        if: needs.version.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          pool=site/pool/main/p/pikko
+          mkdir -p "$pool"
+          cp debs/*.deb "$pool/"
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+                   --limit 20 --json tagName --jq '.[].tagName' | grep -vxF "$GITHUB_REF_NAME" | head -n 2 || true)
+          [ -n "$tags" ] || echo "No earlier releases yet, so the pool has only $GITHUB_REF_NAME."
+          for tag in $tags; do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "$pool" --skip-existing \
+              || echo "::warning::Couldn't fetch the packages of $tag, so the pool goes without them."
+          done
+          ls -1 "$pool"
       - name: Build the signed apt repository
+        if: needs.version.outputs.prerelease == 'false'
         env:
           SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
         run: |
           set -eu
           sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils gnupg
-          mkdir -p site/pool/main/p/pikko
-          cp debs/*.deb site/pool/main/p/pikko/
           cd site
           for arch in amd64 arm64; do
             mkdir -p "dists/stable/main/binary-$arch"
@@ -111,15 +173,82 @@ jobs:
           gpg --batch --export > pikko-archive-keyring.gpg
           rm -rf "$GNUPGHOME"
       - uses: actions/upload-pages-artifact@v3
+        if: needs.version.outputs.prerelease == 'false'
         with:
           path: site
       - id: deployment
+        if: needs.version.outputs.prerelease == 'false'
         uses: actions/deploy-pages@v4
       - name: Attach the packages to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
+          set -eu
+          kind=$(sh core/packaging/release/release-kind.sh "$PRERELEASE")
+          if [ "$kind" = --prerelease ]; then
+            notes="Pre-release for testing: not in the apt repository or the Homebrew tap, and never installed automatically."
+          else
+            notes="Ubuntu: sudo apt install pikko (see the README). Mac: brew install pikkoos/tap/pikko. Contains the Pikko AI core (agentd) and the pikko command. Pikko now updates itself automatically. If you installed 0.2.x, update once by hand (sudo apt update && sudo apt upgrade, or brew update && brew upgrade pikko) to start getting updates automatically."
+          fi
           gh release create "$GITHUB_REF_NAME" debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt \
             --repo "$GITHUB_REPOSITORY" \
             --title "Pikko $GITHUB_REF_NAME" \
-            --notes "Ubuntu: sudo apt install pikko (see the README). Mac: brew install pikkoos/tap/pikko. Contains the Pikko AI core (agentd) and the pikko command."
+            "$kind" \
+            --notes "$notes"
+
+  # Points the Homebrew tap at this release, so Macs pick it up on their next
+  # update check. Needs the HOMEBREW_TAP_DEPLOY_KEY secret (a deploy key with
+  # write access to pikkoos/homebrew-tap); without it the job only says so.
+  # The secret is meant to live in the homebrew-tap environment, limited to
+  # v* tags; a repository-level secret also works until it is moved there.
+  bump-tap:
+    needs: [version, publish]
+    if: needs.version.outputs.version != '' && needs.version.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    environment: homebrew-tap
+    permissions:
+      contents: read
+    steps:
+      - name: Check for the tap deploy key
+        id: key
+        env:
+          KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set, so the Homebrew tap was not updated. Update Formula/pikko.rb in pikkoos/homebrew-tap by hand for this release."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+      - uses: actions/download-artifact@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: mac
+          path: mac
+      - uses: webfactory/ssh-agent@dc588b651fe13675774614f8e6a936a468676387 # v0.9.0
+        if: steps.key.outputs.present == 'true'
+        with:
+          ssh-private-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      - name: Bump Formula/pikko.rb and push
+        if: steps.key.outputs.present == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -eu
+          version="$VERSION"
+          git clone --depth 1 git@github.com:pikkoos/homebrew-tap.git tap
+          sh core/packaging/brew/bump-formula.sh tap/Formula/pikko.rb "$version" mac/SHA256SUMS-macos.txt
+          # Download what the formula now points at and check every sha256.
+          sh core/packaging/brew/verify-formula.sh tap/Formula/pikko.rb
+          cd tap
+          if git diff --quiet; then
+            echo "The tap already points at pikko $version."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "pikko $version"
+          git push origin HEAD

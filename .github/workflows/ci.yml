@@ -37,3 +37,13 @@ jobs:
           workspaces: core
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  packaging-scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm
+      - run: sh core/packaging/brew/bump-formula-test.sh
+      - run: sh core/packaging/brew/verify-formula-test.sh
+      - run: sh core/packaging/release/check-tag-test.sh
+      - run: sh core/packaging/release/workflow-test.sh

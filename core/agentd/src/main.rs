@@ -5,6 +5,8 @@ mod fake;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use pikko_agent::ipc::{Request, Response};
@@ -16,6 +18,8 @@ use pikko_agent::secrets::{MemoryStore, SecretStore};
 use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
 use pikko_agent::platform::Platform;
+use pikko_agent::selfrestart::{self, ExeWatch, InFlight, should_restart};
+use pikko_agent::updates::{self, GithubLatest, ProcessRunner, Updater, Version};
 use pikko_agent::tools::{default_registry, registry_for};
 use pikko_agent::undo::{load_file_snapshots, CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
 use pikko_agent::{Executor, Policy};
@@ -151,7 +155,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     Ok((service, Some(staging)))
 }
 
-async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
+async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read.take(64 * 1024));
     loop {
@@ -160,6 +164,9 @@ async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        // In flight from the moment a full line arrives until the answer is
+        // written, so a restart never cuts a reply short.
+        let busy = InFlight::enter(&in_flight);
         let response = match serde_json::from_str::<Request>(line.trim()) {
             Ok(req) => service.handle(req).await,
             Err(_) => Response::Error { message: "I didn't understand that request.".into() },
@@ -169,6 +176,7 @@ async fn serve_connection(service: Arc<Service>, stream: UnixStream) {
         if write.write_all(out.as_bytes()).await.is_err() {
             return;
         }
+        drop(busy);
         // Allow the next request on this connection its own byte budget.
         reader.get_mut().set_limit(64 * 1024);
     }
@@ -240,10 +248,23 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(1);
         }
     };
+    // Mac: agentd keeps the Homebrew install up to date (Ubuntu uses
+    // unattended-upgrades instead).
+    let upgrading = Arc::new(AtomicBool::new(false));
+    if Platform::current() == Platform::Mac && !args.fake_system {
+        start_mac_updater(upgrading.clone());
+    }
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let mut exe_watch = ExeWatch::current();
+    let check_ms: u64 = debug_env_or("PIKKO_RESTART_CHECK_MS", "")
+        .parse()
+        .unwrap_or(selfrestart::CHECK_EVERY.as_millis() as u64);
+    let mut restart_check = tokio::time::interval(Duration::from_millis(check_ms.max(1)));
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     // Removes moved-aside items older than a week, at start and then daily.
     let mut daily = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+    let mut exit = std::process::ExitCode::SUCCESS;
     loop {
         tokio::select! {
             _ = daily.tick() => {
@@ -258,7 +279,22 @@ async fn main() -> std::process::ExitCode {
             }
             accepted = listener.accept() => {
                 if let Ok((stream, _)) = accepted {
-                    tokio::spawn(serve_connection(service.clone(), stream));
+                    tokio::spawn(serve_connection(service.clone(), in_flight.clone(), stream));
+                }
+            }
+            _ = restart_check.tick() => {
+                let Some(watch) = exe_watch.as_mut() else { continue };
+                let Some(replaced_for) = watch.replaced_for(Instant::now()) else { continue };
+                if should_restart(
+                    replaced_for,
+                    in_flight.load(SeqCst),
+                    service.executor.pending_count(),
+                    upgrading.load(SeqCst),
+                ) {
+                    eprintln!("A new version of agentd was installed; restarting to use it.");
+                    // Not 0, so even a unit with Restart=on-failure starts it again.
+                    exit = std::process::ExitCode::from(selfrestart::RESTART_EXIT_CODE);
+                    break;
                 }
             }
             _ = tokio::signal::ctrl_c() => break,
@@ -266,7 +302,42 @@ async fn main() -> std::process::ExitCode {
         }
     }
     let _ = std::fs::remove_file(&socket);
-    std::process::ExitCode::SUCCESS
+    exit
+}
+
+fn start_mac_updater(upgrading: Arc<AtomicBool>) {
+    let (Some(settings), Some(status)) = (updates::settings_path(), updates::status_path()) else {
+        eprintln!("Automatic updates are unavailable: I couldn't find the home folder.");
+        return;
+    };
+    // Only an agentd that Homebrew installed updates itself, and through the
+    // Homebrew that installed it (a Mac can have both /opt/homebrew and
+    // /usr/local): the canonical path (Cellar) first, then the path as run.
+    let exe = std::env::current_exe().ok();
+    let candidates = exe.iter().flat_map(|e| [std::fs::canonicalize(e).ok(), Some(e.clone())]).flatten();
+    let Some(brew) = candidates.filter_map(|e| updates::brew_for_exe(&e)).find(|b| b.exists()) else {
+        eprintln!("Automatic updates are off: this agentd wasn't installed by Homebrew.");
+        return;
+    };
+    let current = Version::current();
+    let url = debug_env_or("PIKKO_RELEASES_URL", updates::LATEST_RELEASE_URL);
+    let source = match GithubLatest::new(url, &current.to_string()) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("Automatic updates are unavailable: {e}");
+            return;
+        }
+    };
+    let updater = Updater {
+        current,
+        settings,
+        status,
+        source,
+        runner: Arc::new(ProcessRunner),
+        brew: Some(brew),
+        upgrading,
+    };
+    tokio::spawn(updater.run_forever());
 }
 
 #[cfg(test)]

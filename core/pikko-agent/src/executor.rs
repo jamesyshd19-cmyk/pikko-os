@@ -114,7 +114,9 @@ impl Executor {
         self.unrecoverable.lock().unwrap().extend(gone);
     }
 
+    /// Approvals still waiting for an answer (expired ones don't count).
     pub fn pending_count(&self) -> usize {
+        self.purge_expired();
         self.pending.lock().unwrap().len()
     }
 

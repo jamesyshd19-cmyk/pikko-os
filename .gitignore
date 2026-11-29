@@ -14,3 +14,6 @@ CLAUDE.local.md
 # Rendered media
 marketing/*.mp4
 marketing/audio/
+
+# Local working notes
+.superpowers/

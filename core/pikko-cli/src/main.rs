@@ -13,6 +13,8 @@ use pikko_agent::ipc::{Request, Response};
 use pikko_agent::paths::{SocketPathError, default_socket};
 use uuid::Uuid;
 
+mod updates_cmd;
+
 #[derive(Parser)]
 #[command(name = "pikko", about = "Ask your computer to do things in plain words")]
 struct Cli {
@@ -47,6 +49,21 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<TierCmd>,
     },
+    /// Show whether Pikko updates itself, or turn that on or off.
+    Updates {
+        #[command(subcommand)]
+        action: Option<UpdatesCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum UpdatesCmd {
+    /// Show whether automatic updates are on, this version and the last check.
+    Status,
+    /// Let Pikko install its own updates (the default).
+    On,
+    /// Stop automatic updates. On Ubuntu this needs: sudo pikko updates off
+    Off,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -151,6 +168,15 @@ fn show(resp: Response) -> u8 {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Update settings are local files; the daemon isn't needed.
+    if let Cmd::Updates { action } = &cli.command {
+        let on = match action {
+            None | Some(UpdatesCmd::Status) => None,
+            Some(UpdatesCmd::On) => Some(true),
+            Some(UpdatesCmd::Off) => Some(false),
+        };
+        return ExitCode::from(updates_cmd::run(on));
+    }
     let socket = match cli.socket.map(Ok).unwrap_or_else(default_socket) {
         Ok(s) => s,
         Err(SocketPathError::NotFound) => {
@@ -172,6 +198,7 @@ fn main() -> ExitCode {
         Cmd::History => Request::History,
         Cmd::Tiers { action: None } => Request::Tiers,
         Cmd::Tiers { action: Some(TierCmd::Ok) } => Request::ClearSafeMode,
+        Cmd::Updates { .. } => unreachable!("handled above"),
         Cmd::Tiers { action: Some(TierCmd::Set { action, tier }) } => {
             let Some(tier) = parse_tier(&tier) else {
                 eprintln!("Pick one of: just_does_it, asks_first, off.");
