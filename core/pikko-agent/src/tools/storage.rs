@@ -9,10 +9,11 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::platform::Platform;
 use crate::tool::{ActionPlan, Outcome, Tool, ToolError};
 use crate::undo::move_path;
 
-const INSTALLER_EXTENSIONS: &[&str] = &["deb", "appimage", "exe", "msi", "dmg", "iso"];
+const INSTALLER_EXTENSIONS: &[&str] = &["deb", "appimage", "exe", "msi", "dmg", "pkg", "iso"];
 /// How long moved-aside items are kept before they are removed for good.
 pub const STAGING_KEEP_DAYS: u64 = 7;
 const MIN_AGE: Duration = Duration::from_secs(30 * 86_400);
@@ -42,28 +43,36 @@ fn tree_size(path: &Path) -> u64 {
     }
 }
 
-/// The only folders cleanup may touch, with links resolved.
+/// The only folders cleanup may touch on this system, with links resolved.
 pub fn cleanup_roots(home: &Path) -> Vec<PathBuf> {
-    [home.join("Downloads"), home.join(".cache"), home.join(".local/share/Trash/files")]
-        .iter()
-        .filter_map(|p| p.canonicalize().ok())
-        .collect()
+    cleanup_roots_for(Platform::current(), home)
+}
+
+pub fn cleanup_roots_for(platform: Platform, home: &Path) -> Vec<PathBuf> {
+    let d = platform.cleanup_dirs(home);
+    [d.downloads, d.cache, d.trash].iter().filter_map(|p| p.canonicalize().ok()).collect()
 }
 
 #[derive(Clone)]
 pub struct StorageCleanup {
     home: PathBuf,
     staging: PathBuf,
+    platform: Platform,
 }
 
 impl StorageCleanup {
     pub fn new(home: PathBuf, staging: PathBuf) -> Self {
-        StorageCleanup { home, staging }
+        StorageCleanup { home, staging, platform: Platform::current() }
+    }
+
+    pub fn with_platform(mut self, platform: Platform) -> Self {
+        self.platform = platform;
+        self
     }
 
     /// The only places this tool may touch, with symlinks resolved.
     fn roots(&self) -> Vec<PathBuf> {
-        cleanup_roots(&self.home)
+        cleanup_roots_for(self.platform, &self.home)
     }
 
     fn staging_canonical(&self) -> Option<PathBuf> {
@@ -71,9 +80,10 @@ impl StorageCleanup {
     }
 
     fn candidates(&self) -> Vec<PathBuf> {
-        let downloads = self.home.join("Downloads").canonicalize().ok();
-        let cache = self.home.join(".cache").canonicalize().ok();
-        let trash = self.home.join(".local/share/Trash/files").canonicalize().ok();
+        let dirs = self.platform.cleanup_dirs(&self.home);
+        let downloads = dirs.downloads.canonicalize().ok();
+        let cache = dirs.cache.canonicalize().ok();
+        let trash = dirs.trash.canonicalize().ok();
         let staging = self.staging_canonical();
         let mut out = Vec::new();
 

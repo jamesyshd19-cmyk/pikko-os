@@ -3,17 +3,18 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::int_arg;
+use super::{int_arg, run_argv, tool_error};
+use crate::platform::Platform;
 use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
-use crate::undo::{CommandRunner, run_command, percent_from_brightness};
+use crate::undo::CommandRunner;
 
 const ACTION: &str = "display.brightness";
 /// The screen must never be able to go black.
 const MIN_BRIGHTNESS: i64 = 5;
 
-pub fn register(reg: &mut Registry, runner: Arc<dyn CommandRunner>) {
-    reg.register(Box::new(SetBrightness { runner: runner.clone() }));
-    reg.register(Box::new(AdjustBrightness { runner }));
+pub fn register(reg: &mut Registry, platform: Platform, runner: Arc<dyn CommandRunner>) {
+    reg.register(Box::new(SetBrightness { platform, runner: runner.clone() }));
+    reg.register(Box::new(AdjustBrightness { platform, runner }));
 }
 
 fn plan_for(percent: i64) -> ActionPlan {
@@ -33,13 +34,20 @@ fn percent_of(plan: &ActionPlan) -> Result<&str, ToolError> {
         .ok_or_else(|| ToolError::Failed("I lost track of the brightness".into()))
 }
 
-async fn apply_percent(runner: &Arc<dyn CommandRunner>, plan: &ActionPlan) -> Result<Outcome, ToolError> {
-    let p = percent_of(plan)?;
-    run_command(runner, &["brightnessctl", "set", &format!("{p}%")]).await.map_err(|e| ToolError::Failed(e.to_string()))?;
+async fn apply_percent(
+    platform: Platform,
+    runner: &Arc<dyn CommandRunner>,
+    plan: &ActionPlan,
+) -> Result<Outcome, ToolError> {
+    let p: u32 = percent_of(plan)?
+        .parse()
+        .map_err(|_| ToolError::Failed("I lost track of the brightness".into()))?;
+    run_argv(runner, platform.brightness_set(p)).await.map_err(|e| tool_error(platform, e, None))?;
     Ok(Outcome::Done { message: plan.summary.clone() })
 }
 
 struct SetBrightness {
+    platform: Platform,
     runner: Arc<dyn CommandRunner>,
 }
 
@@ -56,11 +64,12 @@ impl Tool for SetBrightness {
         Ok(plan_for(p.clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(&self.runner, plan).await
+        apply_percent(self.platform, &self.runner, plan).await
     }
 }
 
 struct AdjustBrightness {
+    platform: Platform,
     runner: Arc<dyn CommandRunner>,
 }
 
@@ -74,13 +83,17 @@ impl Tool for AdjustBrightness {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let delta = int_arg(args, "delta", "how much brighter or dimmer you want the screen")?;
-        let out = run_command(&self.runner, &["brightnessctl", "-m"]).await.map_err(|_| ToolError::Failed("I couldn't read the current brightness.".into()))?;
-        let current: i64 = percent_from_brightness(&out)
-            .and_then(|s| s.parse().ok())
+        let out = run_argv(&self.runner, self.platform.brightness_get())
+            .await
+            .map_err(|e| tool_error(self.platform, e, Some("I couldn't read the current brightness.")))?;
+        let current: i64 = self
+            .platform
+            .parse_brightness(&out)
+            .map(i64::from)
             .ok_or_else(|| ToolError::Failed("I couldn't read the current brightness.".into()))?;
         Ok(plan_for((current + delta.clamp(-100, 100)).clamp(MIN_BRIGHTNESS, 100)))
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
-        apply_percent(&self.runner, plan).await
+        apply_percent(self.platform, &self.runner, plan).await
     }
 }

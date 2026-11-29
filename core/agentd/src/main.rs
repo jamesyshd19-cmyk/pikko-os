@@ -7,14 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Parser;
-use pikko_agent::ipc::{Request, Response, default_socket_path};
+use pikko_agent::ipc::{Request, Response};
+use pikko_agent::paths::{SocketPathError, default_socket};
 use pikko_agent::model::{
     DEFAULT_CLOUD_URL, DEFAULT_LOCAL_URL, ModelChooser, OpenAiCompatClient, SpendTracker,
 };
 use pikko_agent::secrets::{MemoryStore, SecretStore};
 use pikko_agent::service::{Service, load_device_only};
 use pikko_agent::tools::storage::{STAGING_KEEP_DAYS, purge_staging};
-use pikko_agent::tools::{default_registry, registry_for_home};
+use pikko_agent::platform::Platform;
+use pikko_agent::tools::{default_registry, registry_for};
 use pikko_agent::undo::{load_file_snapshots, CommandRunner, FallbackUndo, SystemRunner, detect_undo_store};
 use pikko_agent::{Executor, Policy};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -56,7 +58,11 @@ fn secret_store() -> Arc<dyn SecretStore> {
     {
         Arc::new(pikko_agent::secrets::KeyringStore)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(pikko_agent::secrets::MacKeychainStore)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Arc::new(MemoryStore::default())
     }
@@ -82,11 +88,13 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         fake::seed_home(&home)?;
         let runner: Arc<dyn CommandRunner> = Arc::new(fake::FakeSystem);
         let fake_home = home.clone();
-        let registry = registry_for_home(runner.clone(), staging.clone(), Some(home));
+        let registry = registry_for(Platform::Linux, runner.clone(), staging.clone(), Some(home));
         let staging_for_history = staging.clone();
+        // The pretend system answers in the Linux formats on every machine.
         let undo = FallbackUndo::new(staging)
+            .with_platform(Platform::Linux)
             .with_runner(runner)
-            .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots(&fake_home)));
+            .with_file_roots_fn(Arc::new(move || pikko_agent::tools::storage::cleanup_roots_for(Platform::Linux, &fake_home)));
         let chooser = ModelChooser::new(
             Arc::new(OpenAiCompatClient::local("http://127.0.0.1:1/v1".into(), "none")),
             cloud_url,
@@ -206,9 +214,16 @@ fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     let args = Args::parse();
-    let Some(socket) = args.socket.clone().or_else(default_socket_path) else {
-        eprintln!("I couldn't find where to listen. Use --socket to tell me.");
-        return std::process::ExitCode::from(1);
+    let socket = match args.socket.clone().map(Ok).unwrap_or_else(default_socket) {
+        Ok(s) => s,
+        Err(SocketPathError::NotFound) => {
+            eprintln!("I couldn't find where to listen. Use --socket to tell me.");
+            return std::process::ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return std::process::ExitCode::from(1);
+        }
     };
     let listener = match bind(&socket) {
         Ok(l) => l,

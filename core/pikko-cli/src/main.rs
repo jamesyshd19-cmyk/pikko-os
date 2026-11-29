@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand};
 use pikko_agent::Tier;
 use pikko_agent::text::strip_control;
-use pikko_agent::ipc::{Request, Response, default_socket_path};
+use pikko_agent::ipc::{Request, Response};
+use pikko_agent::paths::{SocketPathError, default_socket};
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -150,9 +151,16 @@ fn show(resp: Response) -> u8 {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let Some(socket) = cli.socket.or_else(default_socket_path) else {
-        eprintln!("I couldn't find where the assistant listens. Use --socket to tell me.");
-        return ExitCode::from(1);
+    let socket = match cli.socket.map(Ok).unwrap_or_else(default_socket) {
+        Ok(s) => s,
+        Err(SocketPathError::NotFound) => {
+            eprintln!("I couldn't find where the assistant listens. Use --socket to tell me.");
+            return ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
     };
     let req = match cli.command {
         Cmd::Ask { text } => Request::Ask { text: text.join(" ") },
