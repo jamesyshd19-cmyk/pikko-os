@@ -28,12 +28,15 @@ model or your own OpenRouter key. Includes the pikko command."""
 section = "utils"
 priority = "optional"
 depends = "$auto"
-recommends = "brightnessctl, wireplumber"
+recommends = "brightnessctl, wireplumber, unattended-upgrades"
 suggests = "snapper"
 maintainer-scripts = "../packaging/debian/"
 assets = [
   ["target/release/agentd", "usr/bin/", "755"],
   ["target/release/pikko", "usr/bin/", "755"],
   ["../packaging/pikko-agentd.service", "usr/lib/systemd/user/", "644"],
+  # A conffile (cargo-deb marks everything under /etc): purge removes it, and
+  # `sudo pikko updates off` renaming it aside survives upgrades.
+  ["../packaging/apt/52pikko-auto-updates", "etc/apt/apt.conf.d/", "644"],
   ["../README.md", "usr/share/doc/pikko/README.md", "644"],
 ]

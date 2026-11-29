@@ -3,4 +3,9 @@
 # ~/.local/share/pikko (the recoverable area and undo history) and settings in
 # ~/.config/pikko belong to the user and stay where they are.
 set -e
+if [ "$1" = "purge" ]; then
+    # dpkg purges the auto-updates conffile itself; this is the copy that
+    # `sudo pikko updates off` renamed aside.
+    rm -f /etc/apt/apt.conf.d/52pikko-auto-updates.disabled
+fi
 exit 0
