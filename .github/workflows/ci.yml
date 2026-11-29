@@ -37,3 +37,10 @@ jobs:
           workspaces: core
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  packaging-scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -s sh core/packaging/brew/bump-formula.sh core/packaging/brew/bump-formula-test.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm
+      - run: sh core/packaging/brew/bump-formula-test.sh

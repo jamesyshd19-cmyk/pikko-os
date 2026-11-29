@@ -8,6 +8,23 @@ concurrency:
   group: release
   cancel-in-progress: false
 jobs:
+  # Nothing is published unless every test job and both builds pass.
+  test-linux:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: clippy
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Homebrew formula bump script
+        working-directory: .
+        run: sh core/packaging/brew/bump-formula-test.sh
+
   build:
     strategy:
       matrix:
@@ -38,9 +55,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.93.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
       - name: Test on Apple Silicon
         working-directory: core
         run: cargo test --workspace --locked
+      - name: Lint
+        working-directory: core
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build both Mac targets and pack them
         working-directory: core
         run: |
@@ -62,7 +83,7 @@ jobs:
             dist/SHA256SUMS-macos.txt
 
   publish:
-    needs: [build, build-macos]
+    needs: [test-linux, build, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -81,14 +102,28 @@ jobs:
         with:
           name: mac
           path: mac
+      - name: Put this release and the previous two in the pool (for rollback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          pool=site/pool/main/p/pikko
+          mkdir -p "$pool"
+          cp debs/*.deb "$pool/"
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+                   --limit 20 --json tagName --jq '.[].tagName' | grep -vxF "$GITHUB_REF_NAME" | head -n 2 || true)
+          [ -n "$tags" ] || echo "No earlier releases yet, so the pool has only $GITHUB_REF_NAME."
+          for tag in $tags; do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir "$pool" --skip-existing \
+              || echo "::warning::Couldn't fetch the packages of $tag, so the pool goes without them."
+          done
+          ls -1 "$pool"
       - name: Build the signed apt repository
         env:
           SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
         run: |
           set -eu
           sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils gnupg
-          mkdir -p site/pool/main/p/pikko
-          cp debs/*.deb site/pool/main/p/pikko/
           cd site
           for arch in amd64 arm64; do
             mkdir -p "dists/stable/main/binary-$arch"
@@ -123,3 +158,51 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Pikko $GITHUB_REF_NAME" \
             --notes "Ubuntu: sudo apt install pikko (see the README). Mac: brew install pikkoos/tap/pikko. Contains the Pikko AI core (agentd) and the pikko command."
+
+  # Points the Homebrew tap at this release, so Macs pick it up on their next
+  # update check. Needs the HOMEBREW_TAP_DEPLOY_KEY secret (a deploy key with
+  # write access to pikkoos/homebrew-tap); without it the job only says so.
+  bump-tap:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check for the tap deploy key
+        id: key
+        env:
+          KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set, so the Homebrew tap was not updated. Update Formula/pikko.rb in pikkoos/homebrew-tap by hand for this release."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+      - uses: actions/download-artifact@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: mac
+          path: mac
+      - uses: webfactory/ssh-agent@v0.9.0
+        if: steps.key.outputs.present == 'true'
+        with:
+          ssh-private-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      - name: Bump Formula/pikko.rb and push
+        if: steps.key.outputs.present == 'true'
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          git clone --depth 1 git@github.com:pikkoos/homebrew-tap.git tap
+          sh core/packaging/brew/bump-formula.sh tap/Formula/pikko.rb "$version" mac/SHA256SUMS-macos.txt
+          cd tap
+          if git diff --quiet; then
+            echo "The tap already points at pikko $version."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "pikko $version"
+          git push origin HEAD
