@@ -42,5 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -s sh core/packaging/brew/bump-formula.sh core/packaging/brew/bump-formula-test.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm
+      - run: shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm
       - run: sh core/packaging/brew/bump-formula-test.sh
+      - run: sh core/packaging/brew/verify-formula-test.sh
+      - run: sh core/packaging/release/check-tag-test.sh
