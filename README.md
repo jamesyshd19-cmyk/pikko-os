@@ -46,9 +46,8 @@ sudo apt update && sudo apt install pikko
 Then log out and in again (or run `systemctl --user start pikko-agentd`) and try:
 
 ```sh
-pikko ask "brightness up"
 pikko ask "free up space"     # shows exactly what it would move and waits for: pikko approve <id>
-pikko undo
+pikko undo                    # after approving: puts it all back
 ```
 
 Removing Pikko (`sudo apt purge pikko`) never touches your files or settings.
@@ -61,7 +60,7 @@ On a Mac, Pikko runs as an assistant beside macOS: volume, brightness, "free up 
 brew install pikkoos/tap/pikko
 brew services start pikko        # starts now and at every login
 brew install brightness          # optional: lets Pikko change screen brightness
-pikko ask "turn the volume down"
+pikko ask "free up space"
 ```
 
 ## Automatic updates

@@ -1,7 +1,7 @@
 <title>Pikko: real output demo</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
-/* A 28-second demo of the real pikko command. Every line in the terminal is real output from pikko 0.3.0,
+/* A 23-second demo of the real pikko command. Every line in the terminal is real output from pikko 0.3.0,
    recorded with `agentd --fake-system` (its built-in test mode: pretend tools and a pretend home folder).
    One fixed 1920x1080 stage, scaled to fit. Every frame is a pure function of time t (seek), so it renders frame-exact. */
 :root{
@@ -61,7 +61,7 @@ body.capture #frame{width:1920px}
 
   <div id="intro">
     <div class="lock"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><mask id="c1"><rect width="100" height="100" fill="#fff"/><circle cx="56" cy="40" r="14" fill="#000"/></mask></defs><g mask="url(#c1)"><polygon points="24,40 41,40 41,76 24,95" fill="#FF8A66"/><circle cx="56" cy="40" r="32" fill="#FF8A66"/></g><path d="M56 30.5l2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5 7-2.5z" fill="#FFE2BE"/></svg>pikko</div>
-    <div class="lead" id="introLead">The real thing, in a terminal.</div>
+    <div class="lead" id="introLead">It asks first. It can undo.</div>
   </div>
 
   <div id="scene">
@@ -83,7 +83,7 @@ body.capture #frame{width:1920px}
 
 <script>
 const $ = (id) => document.getElementById(id);
-const DUR = 28000;
+const DUR = 23200;
 const clamp = (x) => Math.max(0, Math.min(1, x));
 const p = (t, a, d) => clamp((t - a) / d);
 const eo = (x) => 1 - Math.pow(1 - x, 3);
@@ -92,20 +92,17 @@ const css = (el, s) => Object.assign(el.style, s);
 // Every command and every output line below is copied from a real run of pikko 0.3.0 against `agentd --fake-system`.
 // The pretend home folder is shown as ~.
 const STEPS = [
-  { at: 2900, cmd: 'pikko ask "brightness up"', out: [['Set brightness to 60%', 'ok']],
-    cap: 'Small changes, it just does.', sub: 'Brightness and volume change straight away. No questions needed.' },
-  { at: 5200, cmd: 'pikko ask "turn the volume down"', out: [['Set volume to 40%', 'ok']] },
-  { at: 7700, cmd: 'pikko ask "free up space"', out: [
+  { at: 2900, cmd: 'pikko ask "free up space"', out: [
       ['Moves 14.3 KB to a recoverable area; the space is freed after 7 days or when you empty it now.', 'ask'],
       ['  ~/.cache/thumbnails', ''], ['  ~/.local/share/Trash/files/old.iso', ''], ['  ~/Downloads/setup.deb', ''],
       ['Approval id: 0cbd8267-1e0b-43fb-9d18-1c419fdc3a4e', ''],
       ['To go ahead, run: pikko approve 0cbd8267-1e0b-43fb-9d18-1c419fdc3a4e', 'ask']],
     cap: 'Anything risky waits for your OK.', sub: 'It shows exactly what it would move. Nothing happens until you say yes.' },
-  { at: 12900, cmd: 'pikko approve 0cbd8267-1e0b-43fb-9d18-1c419fdc3a4e', out: [["Cleared 3 items. They're kept safe, and Undo puts them back.", 'ok']],
+  { at: 8100, cmd: 'pikko approve 0cbd8267-1e0b-43fb-9d18-1c419fdc3a4e', out: [["Cleared 3 items. They're kept safe, and Undo puts them back.", 'ok']],
     cap: 'You say yes. It does it.', sub: 'Files are moved aside first, never deleted on the spot.' },
-  { at: 16000, cmd: 'pikko undo', out: [['Put back: Moves 14.3 KB to a recoverable area; the space is freed after 7 days or when you empty it now.', 'ok']],
+  { at: 11200, cmd: 'pikko undo', out: [['Put back: Moves 14.3 KB to a recoverable area; the space is freed after 7 days or when you empty it now.', 'ok']],
     cap: 'Changed your mind? Undo.', sub: 'Every change it makes can be put back.' },
-  { at: 18900, cmd: 'pikko tiers', out: [
+  { at: 14100, cmd: 'pikko tiers', out: [
       ['account.signin           only you can do this', 'you'], ['apps.install             asks first', 'ask'],
       ['audio.*                  just does it', ''], ['auth.*                   only you can do this', 'you'],
       ['display.*                just does it', ''], ['network.wifi.*           just does it', ''],
@@ -142,21 +139,21 @@ function caption(t) {
 
 let lastCap = null;
 function seek(t) {
-  // Intro 0-2.6 s, terminal 2.6-23.2 s, outro 23-28 s
+  // Intro 0-2.6 s, terminal 2.6-18.4 s, outro 18.3-23.2 s
   const intro = 1 - p(t, 2100, 500);
   css($('intro'), { opacity: Math.min(p(t, 150, 700), intro), transform: 'translateY(' + (1 - eo(p(t, 150, 900))) * 20 + 'px)' });
-  const sc = p(t, 2300, 600) * (1 - p(t, 22700, 600));
+  const sc = p(t, 2300, 600) * (1 - p(t, 17900, 600));
   css($('scene'), { opacity: sc, transform: 'translateY(' + (1 - eo(p(t, 2300, 800))) * 40 + 'px)' });
-  css($('outro'), { opacity: p(t, 23100, 700), transform: 'scale(' + (1.04 - 0.04 * eo(p(t, 23100, 1400))) + ')' });
+  css($('outro'), { opacity: p(t, 18300, 700), transform: 'scale(' + (1.04 - 0.04 * eo(p(t, 18300, 1400))) + ')' });
   css($('wp'), { transform: 'scale(' + (1.02 + 0.03 * (t / DUR)) + ')' });
-  $('dim').style.opacity = t < 2600 ? 0.35 : (t > 23000 ? 0.4 : 0.55);
+  $('dim').style.opacity = t < 2600 ? 0.35 : (t > 18200 ? 0.4 : 0.55);
 
   $('lines').innerHTML = terminal(t);
   const c = caption(t);
   if (c !== lastCap) { $('capText').textContent = c ? c.cap : ''; $('capSub').textContent = c ? c.sub : ''; lastCap = c; }
   if (c) { const k = eo(p(t, c.at, 450)); css($('cap'), { opacity: k, transform: 'translateX(' + (1 - k) * -24 + 'px)' }); }
   else css($('cap'), { opacity: 0 });
-  $('black').style.opacity = p(t, 27300, 700);
+  $('black').style.opacity = p(t, 22500, 700);
 }
 window.seek = seek;
 
@@ -169,6 +166,6 @@ if (location.hash.indexOf('#capture') === 0) {
   const start = performance.now();
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const loop = (now) => { seek((now - start) % (DUR + 1500)); requestAnimationFrame(loop); };
-  if (reduce) seek(21500); else requestAnimationFrame(loop);
+  if (reduce) seek(16700); else requestAnimationFrame(loop);
 }
 </script>
