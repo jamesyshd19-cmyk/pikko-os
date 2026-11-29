@@ -439,7 +439,12 @@ impl Session {
             return Ok(());
         }
         h.perform(&action).await?;
-        let mut text = describe(&action, target.as_ref());
+        // For typing, the log names the field it went into (never the text).
+        let about = match &action {
+            ComputerAction::Type { .. } => focused.first().cloned().flatten(),
+            _ => target,
+        };
+        let mut text = describe(&action, about.as_ref());
         if approved.is_some() {
             text = format!("You said yes, so: {text}");
         }
@@ -616,7 +621,16 @@ fn describe(action: &ComputerAction, target: Option<&Element>) -> String {
             };
             format!("Scrolled {d} {amount}")
         }
-        ComputerAction::Type { text } => format!("Typed \"{text}\""),
+        // The log is kept for 7 days, so it never holds what was typed.
+        ComputerAction::Type { text } => {
+            let field = match target {
+                Some(e) if !e.name.is_empty() => format!("\"{}\"", one_line(&e.name)),
+                _ => "the focused field".into(),
+            };
+            let n = text.chars().count();
+            let unit = if n == 1 { "character" } else { "characters" };
+            format!("Typed {n} {unit} into {field}")
+        }
         ComputerAction::Press { combo } => format!("Pressed {combo}"),
         ComputerAction::OpenApp { name } => format!("Opened {name}"),
         ComputerAction::Look { .. } => "Looked at the screen again.".into(),

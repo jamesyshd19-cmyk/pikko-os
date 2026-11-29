@@ -698,3 +698,26 @@ async fn a_yes_covers_only_what_was_shown() {
     assert!(matches!(s.step(&r.deps).await, SessionState::HandedOver { .. }));
     assert!(r.helper.performed().is_empty());
 }
+
+#[tokio::test]
+async fn step_log_never_contains_typed_text() {
+    let r = rig();
+    let name = el("name", "AXTextField", "Full name", rect(20.0, 20.0, 100.0, 20.0), "com.apple.Safari", "Shop");
+    r.helper.push_step(vec![name.clone()], cap());
+    r.helper.set_focused(Some(name));
+    r.model.push("computer__keyboard__type", json!({ "text": "Zq7xWv3Kp" }));
+    r.model.push("computer__keyboard__type", json!({ "text": "Zq7xWv3Kp" }));
+    let mut s = approved("Fill in my name");
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    assert_eq!(r.helper.performed(), vec![ComputerAction::Type { text: "Zq7xWv3Kp".into() }]);
+    let log = serde_json::to_string(s.steps()).unwrap();
+    assert!(!log.contains("Zq7xWv3Kp"), "{log}");
+    assert_eq!(s.steps()[0].text, "Typed 9 characters into \"Full name\"");
+
+    // Unnamed field.
+    r.helper.set_focused(Some(el("f", "AXTextField", "", rect(20.0, 20.0, 100.0, 20.0), "com.apple.Safari", "Shop")));
+    s.step(&r.deps).await;
+    assert_eq!(s.steps()[1].text, "Typed 9 characters into the focused field");
+    assert!(s.steps().iter().all(|l| !l.text.contains("Zq7xWv3Kp")));
+    assert!(r.model.calls()[1].history.iter().all(|h| !h.contains("Zq7xWv3Kp")));
+}
