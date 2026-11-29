@@ -7,6 +7,10 @@ permissions:
 concurrency:
   group: release
   cancel-in-progress: false
+# bash -eo pipefail for every run step, so a failing command in a pipe fails the step.
+defaults:
+  run:
+    shell: bash
 jobs:
   # The tag must be v + the workspace version: vX.Y.Z is a release,
   # vX.Y.Z-suffix a pre-release (GitHub only: no apt, no Homebrew tap).
@@ -18,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: check
-        run: sh core/packaging/release/check-tag.sh "$GITHUB_REF_NAME" core/Cargo.toml | tee -a "$GITHUB_OUTPUT"
+        run: sh core/packaging/release/check-tag.sh "$GITHUB_REF_NAME" core/Cargo.toml > "$RUNNER_TEMP/tag.out" && cat "$RUNNER_TEMP/tag.out" >> "$GITHUB_OUTPUT"
 
   # Nothing is published unless every test job and both builds pass.
   test-linux:
@@ -40,6 +44,7 @@ jobs:
           sh core/packaging/brew/bump-formula-test.sh
           sh core/packaging/brew/verify-formula-test.sh
           sh core/packaging/release/check-tag-test.sh
+          sh core/packaging/release/workflow-test.sh
 
   build:
     needs: version
@@ -102,6 +107,7 @@ jobs:
 
   publish:
     needs: [version, test-linux, build, build-macos]
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -111,6 +117,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: deb-*
@@ -178,11 +185,10 @@ jobs:
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -eu
-          if [ "$PRERELEASE" = true ]; then
-            kind=--prerelease
+          kind=$(sh core/packaging/release/release-kind.sh "$PRERELEASE")
+          if [ "$kind" = --prerelease ]; then
             notes="Pre-release for testing: not in the apt repository or the Homebrew tap, and never installed automatically."
           else
-            kind=--latest
             notes="Ubuntu: sudo apt install pikko (see the README). Mac: brew install pikkoos/tap/pikko. Contains the Pikko AI core (agentd) and the pikko command. Pikko now updates itself automatically. If you installed 0.2.x, update once by hand (sudo apt update && sudo apt upgrade, or brew update && brew upgrade pikko) to start getting updates automatically."
           fi
           gh release create "$GITHUB_REF_NAME" debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt \
@@ -198,7 +204,7 @@ jobs:
   # v* tags; a repository-level secret also works until it is moved there.
   bump-tap:
     needs: [version, publish]
-    if: needs.version.outputs.prerelease == 'false'
+    if: needs.version.outputs.version != '' && needs.version.outputs.prerelease == 'false'
     runs-on: ubuntu-24.04
     environment: homebrew-tap
     permissions:
