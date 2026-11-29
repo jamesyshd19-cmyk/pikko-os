@@ -117,6 +117,8 @@ pub struct StepLog {
 struct Pending {
     action: ComputerAction,
     preview: String,
+    /// Earlier questions about this same action that already got a yes.
+    agreed: Vec<String>,
 }
 
 pub struct Session {
@@ -148,7 +150,7 @@ impl Session {
     pub fn new(goal: impl Into<String>) -> Self {
         let goal = goal.into();
         // Nothing is looked at before the yes, so the question can only show the goal.
-        let preview = format!("{}. {START_NOTE}", goal.trim().trim_end_matches('.'));
+        let preview = start_preview(&goal);
         Self {
             goal,
             started: Instant::now(),
@@ -273,7 +275,9 @@ impl Session {
 
         if let Some(yes) = self.approved.take() {
             let elements = deps.helper.elements().await?;
-            self.check_and_act(deps, yes.action, &elements, Some(&yes.preview), now).await?;
+            let mut agreed = yes.agreed;
+            agreed.push(yes.preview);
+            self.check_and_act(deps, yes.action, &elements, &agreed, now).await?;
             self.since = Some(deps.clock.now());
             return Ok(());
         }
@@ -319,7 +323,7 @@ impl Session {
             }
         };
         match parse_action(&name, &args) {
-            Ok(action) => self.check_and_act(deps, action, &elements, None, now).await?,
+            Ok(action) => self.check_and_act(deps, action, &elements, &[], now).await?,
             Err(reason) => self.log(format!("Skipped: {reason}")),
         }
         self.since = Some(deps.clock.now());
@@ -327,13 +331,14 @@ impl Session {
     }
 
     /// Checks one action against the screen as it is now, then does it, asks,
-    /// hands over or skips. `approved` is the preview the person said yes to.
+    /// hands over or skips. `approved` holds every question about this action
+    /// the person said yes to; any other question is still asked first.
     async fn check_and_act(
         &mut self,
         deps: &SessionDeps,
         action: ComputerAction,
         elements: &[Element],
-        approved: Option<&str>,
+        approved: &[String],
         step_start: Instant,
     ) -> Result<(), HelperError> {
         match &action {
@@ -385,10 +390,13 @@ impl Session {
                 target = elements.iter().find(|e| &e.id == id).cloned();
             }
             ComputerAction::Drag { from, to } => {
+                // Both ends are judged like click targets: pressing down on an unknown
+                // spot, or letting go on one that deletes or sends, asks first.
+                let screens = h.screens().await?;
                 target = h.element_at(*from).await?;
-                // The drop point is judged like a click target: dropping can delete or send.
+                extra.push(judge_spot(*from, target.as_ref(), &screens, &deps.never_show, false));
                 let drop = h.element_at(*to).await?;
-                extra.push(judge_drop(*to, drop.as_ref(), &h.screens().await?, &deps.never_show));
+                extra.push(judge_spot(*to, drop.as_ref(), &screens, &deps.never_show, true));
             }
             ComputerAction::Type { .. } => {
                 // Focus can jump to a password box while the model thinks.
@@ -425,16 +433,17 @@ impl Session {
             .iter()
             .map(|f| judge(&action, target.as_ref(), f.as_ref(), &screens, &deps.never_show))
             .chain(extra)
+            // Questions already answered yes are set aside; every other one is asked.
+            .filter(|v| !matches!(v, Verdict::AskFirst { preview } if approved.contains(preview)))
             .fold(Verdict::Allow, |worst, v| if rank(&v) > rank(&worst) { v } else { worst });
 
         match verdict {
             Verdict::Allow => {}
-            Verdict::AskFirst { preview } if approved == Some(preview.as_str()) => {}
             Verdict::AskFirst { preview } => {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));
-                self.pending = Some(Pending { action, preview: preview.clone() });
+                self.pending = Some(Pending { action, preview: preview.clone(), agreed: approved.to_vec() });
                 self.state = SessionState::WaitingApproval { id, preview };
                 return Ok(());
             }
@@ -466,7 +475,7 @@ impl Session {
             _ => target,
         };
         let mut text = describe(&action, about.as_ref());
-        if approved.is_some() {
+        if !approved.is_empty() {
             text = format!("You said yes, so: {text}");
         }
         self.log(text);
@@ -556,23 +565,34 @@ fn rank(v: &Verdict) -> u8 {
     }
 }
 
-/// Judges where a drag lets go, as if it were a click there. Dropping onto the
-/// Trash (or Bin) deletes, so it asks first too.
-fn judge_drop(to: Point, drop: Option<&Element>, screens: &[Rect], never_show: &NeverShow) -> Verdict {
-    let as_click = ComputerAction::Click { target: Target::Point(to), button: Button::Left, count: 1 };
-    let named = drop.filter(|e| !e.name.is_empty());
-    match judge(&as_click, drop, None, screens, never_show) {
-        Verdict::AskFirst { preview } => match named {
-            Some(e) => Verdict::AskFirst { preview: format!("Drop onto \"{}\"", e.name) },
-            None => Verdict::AskFirst { preview },
-        },
+/// Judges one end of a drag as if it were a click there. Letting go on the
+/// Trash (or Bin) deletes, so a drop there asks first too.
+fn judge_spot(at: Point, el: Option<&Element>, screens: &[Rect], never_show: &NeverShow, drop: bool) -> Verdict {
+    let as_click = ComputerAction::Click { target: Target::Point(at), button: Button::Left, count: 1 };
+    let named = el.filter(|e| !e.name.is_empty());
+    let ask = |e: &Element| {
+        let preview = if drop { format!("Drop onto \"{}\"", e.name) } else { format!("Drag \"{}\"", e.name) };
+        Verdict::AskFirst { preview }
+    };
+    match judge(&as_click, el, None, screens, never_show) {
+        Verdict::AskFirst { preview } => named.map_or(Verdict::AskFirst { preview }, ask),
         Verdict::Allow => match named {
-            Some(e) if DROP_DELETES.is_match(&e.name) => {
-                Verdict::AskFirst { preview: format!("Drop onto \"{}\"", e.name) }
-            }
+            Some(e) if drop && DROP_DELETES.is_match(&e.name) => ask(e),
             _ => Verdict::Allow,
         },
         other => other,
+    }
+}
+
+/// The start question: the goal as a sentence, then what will happen.
+fn start_preview(goal: &str) -> String {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        START_NOTE.to_string()
+    } else if goal.ends_with(['.', '?', '!']) {
+        format!("{goal} {START_NOTE}")
+    } else {
+        format!("{goal}. {START_NOTE}")
     }
 }
 

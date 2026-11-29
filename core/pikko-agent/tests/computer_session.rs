@@ -835,3 +835,51 @@ async fn hand_over_outranks_reject() {
     assert!(matches!(st, SessionState::HandedOver { .. }), "{st:?}");
     assert!(r.helper.performed().is_empty());
 }
+
+#[tokio::test]
+async fn each_question_is_asked_before_acting() {
+    // A drag from a spot nothing is known about, onto the Trash: two separate questions.
+    let r = rig();
+    let trash = el("trash", "AXDockItem", "Trash", rect(140.0, 120.0, 30.0, 30.0), "com.apple.dock", "Dock");
+    r.helper.push_step(vec![trash.clone()], cap());
+    r.helper.set_element_at(None);
+    r.helper.put_at(trash.frame, Some(trash));
+    r.model.push("computer__pointer__drag", json!({ "from": { "x": 30, "y": 30 }, "to": { "x": 150, "y": 130 } }));
+    r.model.push(DONE, json!({ "summary": "Tidied." }));
+    let mut s = approved("Tidy my desktop");
+
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { id: first, preview } = st else { panic!("expected a question, got {st:?}") };
+    assert!(preview.contains("(30, 30)"), "asks about the start spot first: {preview}");
+
+    // A yes to the first question alone does nothing on screen.
+    s.approve(first);
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { id: second, preview } = st else { panic!("expected a second question, got {st:?}") };
+    assert_ne!(second, first);
+    assert!(preview.contains("Trash"), "then about the drop: {preview}");
+    assert!(r.helper.performed().is_empty());
+
+    s.approve(second);
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    let drag = ComputerAction::Drag { from: Point { x: 30.0, y: 30.0 }, to: Point { x: 150.0, y: 130.0 } };
+    assert_eq!(r.helper.performed(), vec![drag.clone()]);
+    assert_eq!(r.model.calls().len(), 1);
+
+    assert_eq!(s.step(&r.deps).await, SessionState::Done { summary: "Tidied.".into() });
+    assert_eq!(r.helper.performed(), vec![drag], "performed exactly once");
+}
+
+#[test]
+fn start_question_ends_the_goal_sentence_cleanly() {
+    let note = "I'll look at your screen, then work towards this step by step. You can stop me any time.";
+    let preview = |goal: &str| match Session::new(goal).state().clone() {
+        SessionState::WaitingApproval { preview, .. } => preview,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(preview("Turn on Bluetooth"), format!("Turn on Bluetooth. {note}"));
+    assert_eq!(preview("Turn on Bluetooth."), format!("Turn on Bluetooth. {note}"));
+    assert_eq!(preview("Can you do it?"), format!("Can you do it? {note}"));
+    assert_eq!(preview("Do it now!  "), format!("Do it now! {note}"));
+    assert_eq!(preview("   "), note);
+}
