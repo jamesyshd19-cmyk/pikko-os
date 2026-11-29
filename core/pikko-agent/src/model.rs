@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::computer::{Budget, NoBudget, OpenAiVisionModel, SpendBudget, VisionModel};
 use crate::guard::mask_secrets;
 use crate::router::Route;
 use crate::secrets::SecretStore;
@@ -21,15 +22,58 @@ pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:11434/v1";
 pub const DEFAULT_FALLBACK_USD_PER_TOKEN: f64 = 0.00001;
 pub const OPENROUTER_KEY: &str = "openrouter-api-key";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One chat message. Plain text, or text with a screenshot attached.
+#[derive(Debug, Clone, Deserialize)]
 pub struct Msg {
     pub role: String,
     pub content: String,
+    /// PNG bytes sent along with the text as an image part.
+    #[serde(skip)]
+    pub image: Option<Vec<u8>>,
+}
+
+impl Serialize for Msg {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("Msg", 2)?;
+        st.serialize_field("role", &self.role)?;
+        match &self.image {
+            None => st.serialize_field("content", &self.content)?,
+            Some(png) => {
+                use base64::Engine;
+                let url = format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                );
+                st.serialize_field(
+                    "content",
+                    &json!([
+                        {"type": "text", "text": self.content},
+                        {"type": "image_url", "image_url": {"url": url}},
+                    ]),
+                )?
+            }
+        }
+        st.end()
+    }
+}
+
+/// Tokens allowed for the words of one on-screen step: instructions, outline,
+/// history and the reply.
+const STEP_TEXT_TOKENS: f64 = 4_000.0;
+
+/// A cautious cost for one look-and-act step. The image counts as bytes/750 tokens.
+pub fn estimate_step_cost(image_bytes: usize, fallback_price: f64) -> f64 {
+    (image_bytes as f64 / 750.0 + STEP_TEXT_TOKENS) * fallback_price
 }
 
 impl Msg {
     pub fn new(role: &str, content: &str) -> Msg {
-        Msg { role: role.into(), content: content.into() }
+        Msg { role: role.into(), content: content.into(), image: None }
+    }
+    /// A user message with a screenshot (PNG) attached.
+    pub fn user_with_image(text: &str, png: &[u8]) -> Msg {
+        Msg { image: Some(png.to_vec()), ..Msg::new("user", text) }
     }
     pub fn system(content: &str) -> Msg {
         Msg::new("system", content)
@@ -282,6 +326,7 @@ impl ChatClient for OpenAiCompatClient {
             .map(|m| Msg {
                 role: m.role.clone(),
                 content: if self.mask { mask_secrets(&m.content) } else { m.content.clone() },
+                image: m.image.clone(),
             })
             .collect();
         let mut body = json!({ "model": self.model, "messages": messages });
@@ -292,7 +337,10 @@ impl ChatClient for OpenAiCompatClient {
             // OpenRouter: include the cost of the request in the reply.
             body["usage"] = json!({ "include": true });
         }
-        let request_chars = body.to_string().len();
+        // Screenshots count as bytes/750 tokens, not as their base64 text.
+        let image_bytes: usize = messages.iter().filter_map(|m| m.image.as_ref()).map(Vec::len).sum();
+        let base64_chars: usize = messages.iter().filter_map(|m| m.image.as_ref()).map(|i| i.len().div_ceil(3) * 4).sum();
+        let request_chars = (body.to_string().len() - base64_chars) + image_bytes / 750 * 4;
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut req = self.http.post(url).json(&body);
         if let Some(k) = &self.key {
@@ -301,7 +349,11 @@ impl ChatClient for OpenAiCompatClient {
         // Cloud requests hold back an estimate first, and pay the estimate if
         // they fail after the service may already have billed for them.
         let reservation = if self.mask {
-            let estimate = (request_chars / 4).max(1) as f64 * self.fallback_usd_per_token;
+            let mut estimate = (request_chars / 4).max(1) as f64 * self.fallback_usd_per_token;
+            if image_bytes > 0 {
+                // A screen step holds back at least the full step estimate.
+                estimate = estimate.max(estimate_step_cost(image_bytes, self.fallback_usd_per_token));
+            }
             Some(self.spend.reserve(estimate).ok_or(ModelError::CapReached)?)
         } else {
             None
@@ -370,6 +422,20 @@ pub struct ModelChooser {
     device_only: AtomicBool,
     fallback_usd_per_token: f64,
     secret_timeout: Duration,
+    local_url: String,
+    models_file: Option<PathBuf>,
+}
+
+/// Why a screen-reading model couldn't be set up. Always plain words.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct VisionSetupError(pub String);
+
+/// A screen-reading model with its spending check.
+pub struct VisionRoute {
+    pub model: Arc<dyn VisionModel>,
+    pub budget: Arc<dyn Budget>,
+    pub used: Used,
 }
 
 impl ModelChooser {
@@ -389,7 +455,75 @@ impl ModelChooser {
             device_only: AtomicBool::new(false),
             fallback_usd_per_token: DEFAULT_FALLBACK_USD_PER_TOKEN,
             secret_timeout: Duration::from_secs(5),
+            local_url: DEFAULT_LOCAL_URL.into(),
+            models_file: None,
         }
+    }
+
+    /// Where the on-device assistant listens (for screen-reading).
+    pub fn with_local_url(mut self, url: String) -> Self {
+        self.local_url = url;
+        self
+    }
+
+    /// The file that names the screen-reading models (default `~/.config/pikko/models.toml`).
+    pub fn with_models_file(mut self, file: PathBuf) -> Self {
+        self.models_file = Some(file);
+        self
+    }
+
+    fn models_path(&self) -> Option<PathBuf> {
+        self.models_file.clone().or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".config/pikko/models.toml"))
+        })
+    }
+
+    fn configured_model(&self, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.models_path()?).ok()?;
+        let table: toml::Table = text.parse().ok()?;
+        table.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
+    /// Picks the screen-reading model: the one on this device in "This device
+    /// only" mode, else the cloud one. Model names come from `models.toml`.
+    pub async fn vision_routed(&self, device_only: bool) -> Result<VisionRoute, VisionSetupError> {
+        let local = device_only || self.is_device_only();
+        let key_name = if local { "local_vision_model" } else { "cloud_vision_model" };
+        let Some(model) = self.configured_model(key_name) else {
+            return Err(VisionSetupError(format!(
+                "I don't know which {} model to use for reading the screen yet. Choose one with: pikko models set {key_name} <id>",
+                if local { "on-device" } else { "cloud" },
+            )));
+        };
+        if local {
+            let client = OpenAiCompatClient::local(self.local_url.clone(), &model);
+            return Ok(VisionRoute {
+                model: Arc::new(OpenAiVisionModel::new(Arc::new(client))),
+                budget: Arc::new(NoBudget),
+                used: Used::Local,
+            });
+        }
+        let secrets = self.secrets.clone();
+        let lookup = tokio::task::spawn_blocking(move || secrets.get(OPENROUTER_KEY));
+        let key = match tokio::time::timeout(self.secret_timeout, lookup).await {
+            Ok(joined) => joined.ok().flatten().filter(|k| !k.trim().is_empty()),
+            Err(_) => None,
+        };
+        let Some(key) = key else {
+            return Err(VisionSetupError(
+                "To read the screen with the cloud, add your OpenRouter key in Settings (or unlock the keyring). Or switch on \"This device only\"."
+                    .into(),
+            ));
+        };
+        let client = OpenAiCompatClient::cloud(self.cloud_base_url.clone(), &model, key, self.spend.clone())
+            .with_fallback_price(self.fallback_usd_per_token);
+        Ok(VisionRoute {
+            model: Arc::new(OpenAiVisionModel::new(Arc::new(client))),
+            budget: Arc::new(SpendBudget::new(self.spend.clone(), self.fallback_usd_per_token)),
+            used: Used::Cloud,
+        })
     }
 
     /// How long to wait for the keyring before giving up.
