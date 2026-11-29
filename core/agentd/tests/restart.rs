@@ -52,7 +52,7 @@ fn replace(exe: &Path) {
 }
 
 #[test]
-fn a_replaced_program_exits_cleanly_when_idle() {
+fn a_replaced_program_exits_for_a_restart_when_idle() {
     let dir = tempfile::tempdir().unwrap();
     let exe = copy_of_agentd(dir.path());
     let socket = dir.path().join("run/agentd.sock");
@@ -68,7 +68,9 @@ fn a_replaced_program_exits_cleanly_when_idle() {
         assert!(Instant::now() < end, "agentd kept running after being replaced");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(status.success(), "{status}");
+    // 75 (EX_TEMPFAIL), not 0: systemd restarts it under Restart=always and
+    // under an older unit's Restart=on-failure; launchd KeepAlive either way.
+    assert_eq!(status.code(), Some(75), "{status}");
     let mut err = String::new();
     d.0.stderr.take().unwrap().read_to_string(&mut err).unwrap();
     assert!(err.contains("A new version of agentd was installed"), "{err}");

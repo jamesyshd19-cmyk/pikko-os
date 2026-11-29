@@ -4,8 +4,8 @@ Documentation=https://github.com/pikkoos/pikko-os
 
 [Service]
 ExecStart=/usr/bin/agentd
-# Always: agentd exits 0 on purpose after an update replaced it, to restart
-# into the new version.
+# agentd exits with code 75 on purpose after an update replaced it, so the
+# new version starts (on-failure would also catch 75; always covers both).
 Restart=always
 RestartSec=2
 

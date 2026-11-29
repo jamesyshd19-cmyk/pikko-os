@@ -8,6 +8,7 @@ use pikko_agent::selfrestart::*;
 fn the_check_runs_every_minute_and_approvals_get_ten_minutes() {
     assert_eq!(CHECK_EVERY, Duration::from_secs(60));
     assert_eq!(APPROVAL_GRACE, Duration::from_secs(10 * 60));
+    assert_eq!(RESTART_EXIT_CODE, 75, "EX_TEMPFAIL");
 }
 
 #[test]

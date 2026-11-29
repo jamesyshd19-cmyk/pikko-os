@@ -3,7 +3,7 @@
 //! An update (dpkg or brew) swaps the agentd file on disk while the old
 //! process keeps running. The daemon notices because the file at its path is
 //! no longer the one it started from (different device, inode or mtime), and
-//! exits cleanly once nothing is in flight. systemd (`Restart=always`) or
+//! exits with code 75 once nothing is in flight. systemd (`Restart=always`) or
 //! launchd (`KeepAlive`) then starts the new version.
 //!
 //! Pending approvals live in memory only and expire after ten minutes anyway,
@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 
 pub const CHECK_EVERY: Duration = Duration::from_secs(60);
 pub const APPROVAL_GRACE: Duration = Duration::from_secs(10 * 60);
+/// EX_TEMPFAIL. Not 0, so a unit with `Restart=on-failure` (an older unit
+/// file) restarts agentd too; `Restart=always` and launchd `KeepAlive` do anyway.
+pub const RESTART_EXIT_CODE: u8 = 75;
 
 /// What identifies one version of the program file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
