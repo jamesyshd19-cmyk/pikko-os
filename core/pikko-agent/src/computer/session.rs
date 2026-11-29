@@ -1,10 +1,11 @@
 //! One computer-control job: look, decide, check, act, until done or stopped.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -146,7 +147,8 @@ impl Session {
     /// A new session waits for a yes before it looks at anything.
     pub fn new(goal: impl Into<String>) -> Self {
         let goal = goal.into();
-        let preview = format!("I'll use your computer to: {goal}");
+        // Nothing is looked at before the yes, so the question can only show the goal.
+        let preview = format!("{}. {START_NOTE}", goal.trim().trim_end_matches('.'));
         Self {
             goal,
             started: Instant::now(),
@@ -362,6 +364,8 @@ impl Session {
         let mut target: Option<Element> = None;
         // Each of these is judged as the focused element; the strictest answer wins.
         let mut focused: Vec<Option<Element>> = vec![None];
+        // Extra answers that join the fold (unknown focus, the drop point of a drag).
+        let mut extra: Vec<Verdict> = Vec::new();
         match &action {
             ComputerAction::Click { target: Target::Point(p), .. } => {
                 target = h.element_at(*p).await?;
@@ -380,12 +384,19 @@ impl Session {
             ComputerAction::Scroll { element: Some(id), .. } => {
                 target = elements.iter().find(|e| &e.id == id).cloned();
             }
-            ComputerAction::Drag { from, .. } => {
+            ComputerAction::Drag { from, to } => {
                 target = h.element_at(*from).await?;
+                // The drop point is judged like a click target: dropping can delete or send.
+                let drop = h.element_at(*to).await?;
+                extra.push(judge_drop(*to, drop.as_ref(), &h.screens().await?, &deps.never_show));
             }
             ComputerAction::Type { .. } => {
                 // Focus can jump to a password box while the model thinks.
-                focused = vec![h.focused().await?];
+                let now_focused = h.focused().await?;
+                if now_focused.is_none() {
+                    extra.push(Verdict::AskFirst { preview: UNKNOWN_FIELD.into() });
+                }
+                focused = vec![now_focused];
             }
             ComputerAction::Press { combo } => {
                 let now_focused = h.focused().await?;
@@ -394,7 +405,15 @@ impl Session {
                 // has focus; space presses the focused button.
                 let add_default = combo == "enter" || (combo == "space" && !is_button);
                 if add_default {
-                    focused.extend(default_buttons(elements, now_focused.as_ref()).into_iter().map(Some));
+                    // Read the screen again: a dialog may have opened while the model thought.
+                    let live = h.elements().await?;
+                    let defaults = default_buttons(&live, now_focused.as_ref());
+                    if now_focused.is_none() && defaults.is_empty() {
+                        extra.push(Verdict::AskFirst {
+                            preview: format!("I can't tell what pressing {combo} will do."),
+                        });
+                    }
+                    focused.extend(defaults.into_iter().map(Some));
                 }
                 focused.push(now_focused);
             }
@@ -405,6 +424,7 @@ impl Session {
         let verdict = focused
             .iter()
             .map(|f| judge(&action, target.as_ref(), f.as_ref(), &screens, &deps.never_show))
+            .chain(extra)
             .fold(Verdict::Allow, |worst, v| if rank(&v) > rank(&worst) { v } else { worst });
 
         match verdict {
@@ -429,13 +449,14 @@ impl Session {
             }
         }
 
-        // Last checks, right before acting.
-        self.drain_events(deps).await?;
-        if self.state != SessionState::Running {
-            return Ok(());
-        }
+        // Last checks. Stop and Pause are read last, right before acting, so one
+        // that arrives during the other checks is never missed.
         if h.user_active_since(step_start).await? {
             self.pause(MOUSE_MOVED);
+            return Ok(());
+        }
+        self.drain_events(deps).await?;
+        if self.state != SessionState::Running {
             return Ok(());
         }
         h.perform(&action).await?;
@@ -517,14 +538,41 @@ const MOUSE_MOVED: &str = "You moved the mouse, so I paused.";
 const PAUSED_BY_YOU: &str = "You paused me.";
 const MOVED: &str = "What I meant to click moved, so I looked again.";
 const CANT_HIDE: &str = "I couldn't hide private parts of the screen, so I stopped.";
+const START_NOTE: &str =
+    "I'll look at your screen, then work towards this step by step. You can stop me any time.";
+const UNKNOWN_FIELD: &str = "I can't tell where this will be typed.";
+static DROP_DELETES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:trash|bin)\b").expect("fixed pattern"));
 const SPENT: &str = "I stopped because you've reached your spending limit for cloud AI.";
 
+/// How strict a verdict is. A hand-over beats a skip: stopping for the person
+/// is the safer answer.
 fn rank(v: &Verdict) -> u8 {
     match v {
         Verdict::Allow => 0,
         Verdict::AskFirst { .. } => 1,
-        Verdict::HandOver { .. } => 2,
-        Verdict::Reject { .. } => 3,
+        Verdict::Reject { .. } => 2,
+        Verdict::HandOver { .. } => 3,
+    }
+}
+
+/// Judges where a drag lets go, as if it were a click there. Dropping onto the
+/// Trash (or Bin) deletes, so it asks first too.
+fn judge_drop(to: Point, drop: Option<&Element>, screens: &[Rect], never_show: &NeverShow) -> Verdict {
+    let as_click = ComputerAction::Click { target: Target::Point(to), button: Button::Left, count: 1 };
+    let named = drop.filter(|e| !e.name.is_empty());
+    match judge(&as_click, drop, None, screens, never_show) {
+        Verdict::AskFirst { preview } => match named {
+            Some(e) => Verdict::AskFirst { preview: format!("Drop onto \"{}\"", e.name) },
+            None => Verdict::AskFirst { preview },
+        },
+        Verdict::Allow => match named {
+            Some(e) if DROP_DELETES.is_match(&e.name) => {
+                Verdict::AskFirst { preview: format!("Drop onto \"{}\"", e.name) }
+            }
+            _ => Verdict::Allow,
+        },
+        other => other,
     }
 }
 

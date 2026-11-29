@@ -94,7 +94,13 @@ async fn session_starts_waiting_for_approval() {
     let SessionState::WaitingApproval { id, preview } = s.state().clone() else {
         panic!("expected to wait for a yes, got {:?}", s.state());
     };
-    assert!(preview.contains("Turn on Bluetooth"), "{preview}");
+    assert!(preview.starts_with("Turn on Bluetooth"), "{preview}");
+    assert!(
+        preview.ends_with(
+            "I'll look at your screen, then work towards this step by step. You can stop me any time."
+        ),
+        "{preview}"
+    );
 
     let st = s.step(&r.deps).await;
     assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
@@ -720,4 +726,112 @@ async fn step_log_never_contains_typed_text() {
     assert_eq!(s.steps()[1].text, "Typed 9 characters into the focused field");
     assert!(s.steps().iter().all(|l| !l.text.contains("Zq7xWv3Kp")));
     assert!(r.model.calls()[1].history.iter().all(|h| !h.contains("Zq7xWv3Kp")));
+}
+
+#[tokio::test]
+async fn enter_when_delete_dialog_appears_mid_think_asks_first() {
+    let r = rig();
+    let search = el("q", "AXTextField", "Search", rect(10.0, 10.0, 100.0, 20.0), "com.apple.finder", "Downloads");
+    r.helper.push_step(vec![search.clone()], cap());
+    r.helper.set_focused(Some(search));
+    // While the model thinks, a confirmation sheet opens with Delete as its default button.
+    let title = "Delete 5 files?";
+    let list = el("list", "AXList", "Files", rect(10.0, 10.0, 180.0, 60.0), "com.apple.finder", title);
+    let mut delete = el("delete", "AXButton", "Delete", rect(120.0, 120.0, 50.0, 20.0), "com.apple.finder", title);
+    delete.default_button = true;
+    let h = r.helper.clone();
+    r.model.on_call(move |_| {
+        h.push_step(vec![list.clone(), delete.clone()], cap());
+        h.advance();
+        h.set_focused(Some(list.clone()));
+    });
+    r.model.push("computer__keyboard__press", json!({ "combo": "enter" }));
+
+    let mut s = approved("Search my downloads");
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { preview, .. } = st else { panic!("expected a question, got {st:?}") };
+    assert!(preview.contains("Delete"), "{preview}");
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn typing_with_unknown_focus_asks_first() {
+    let r = rig();
+    r.helper.push_step(vec![], cap());
+    r.helper.set_focused(None);
+    r.model.push("computer__keyboard__type", json!({ "text": "hello" }));
+    let mut s = approved("Write hello");
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { id, preview } = st else { panic!("expected a question, got {st:?}") };
+    assert_eq!(preview, "I can't tell where this will be typed.");
+    assert!(r.helper.performed().is_empty());
+    s.approve(id);
+    assert_eq!(s.step(&r.deps).await, SessionState::Running);
+    assert_eq!(r.helper.performed(), vec![ComputerAction::Type { text: "hello".into() }]);
+
+    // Enter with nothing focused and no default button asks too.
+    let r = rig();
+    r.helper.push_step(vec![], cap());
+    r.model.push("computer__keyboard__press", json!({ "combo": "enter" }));
+    let mut s = approved("Press enter");
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn drag_onto_trash_asks_first() {
+    let r = rig();
+    let file = el("f", "AXImage", "report.pdf", rect(20.0, 20.0, 30.0, 30.0), "com.apple.finder", "Desktop");
+    let trash = el("trash", "AXDockItem", "Trash", rect(140.0, 120.0, 30.0, 30.0), "com.apple.dock", "Dock");
+    r.helper.push_step(vec![file.clone(), trash.clone()], cap());
+    r.helper.set_element_at(Some(file));
+    r.helper.put_at(trash.frame, Some(trash));
+    r.model.push("computer__pointer__drag", json!({ "from": { "x": 30, "y": 30 }, "to": { "x": 150, "y": 130 } }));
+    let mut s = approved("Tidy my desktop");
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { preview, .. } = st else { panic!("expected a question, got {st:?}") };
+    assert!(preview.contains("Trash"), "{preview}");
+    assert!(r.helper.performed().is_empty());
+
+    // Dropping onto an unknown spot asks too (R6).
+    let r = rig();
+    let file = el("f", "AXImage", "report.pdf", rect(20.0, 20.0, 30.0, 30.0), "com.apple.finder", "Desktop");
+    r.helper.push_step(vec![file.clone()], cap());
+    r.helper.set_element_at(Some(file));
+    r.helper.put_at(rect(100.0, 100.0, 100.0, 50.0), None);
+    r.model.push("computer__pointer__drag", json!({ "from": { "x": 30, "y": 30 }, "to": { "x": 150, "y": 130 } }));
+    let mut s = approved("Tidy my desktop");
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn stop_arriving_during_final_checks_prevents_perform() {
+    let r = rig();
+    r.helper.push_step(vec![], cap());
+    r.model.push(SCROLL, scroll());
+    // Stop shows up only once the last activity check has been made.
+    r.helper.push_events_on_activity_check(vec![HelperEvent::Stop]);
+    let mut s = approved("Read the news");
+    assert_eq!(s.step(&r.deps).await, SessionState::Stopped);
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn hand_over_outranks_reject() {
+    // Enter in a password box, while a never-show window has a default button:
+    // the password box hand-over wins over skipping.
+    let r = rig();
+    let pw = el("pw", "AXSecureTextField", "Password", rect(20.0, 60.0, 100.0, 20.0), "com.apple.Safari", "Shop");
+    let mut unlock = el("u", "AXButton", "Unlock", rect(120.0, 120.0, 50.0, 20.0), "com.1password.1password", "Vault");
+    unlock.default_button = true;
+    r.helper.push_step(vec![pw.clone(), unlock], cap());
+    r.helper.set_focused(Some(pw));
+    r.model.push("computer__keyboard__press", json!({ "combo": "enter" }));
+    let mut s = approved("Log in to the shop");
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::HandedOver { .. }), "{st:?}");
+    assert!(r.helper.performed().is_empty());
 }

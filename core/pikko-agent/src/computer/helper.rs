@@ -91,6 +91,8 @@ struct State {
     steps: VecDeque<(Vec<Element>, Capture)>,
     current: Option<(Vec<Element>, Capture)>,
     element_at: Option<Element>,
+    element_in: Vec<(Rect, Option<Element>)>,
+    events_on_activity_check: Option<Vec<HelperEvent>>,
     focused: Option<Element>,
     active: bool,
     events: VecDeque<Vec<HelperEvent>>,
@@ -108,7 +110,8 @@ struct State {
 ///
 /// `element_at` and `focused` are separate fixed values (`set_element_at`,
 /// `set_focused`) that don't follow the cursor, so a test can change them
-/// between a look and an action.
+/// between a look and an action. `put_at` gives `element_at` a different
+/// answer inside one area (the last area added wins).
 #[derive(Default)]
 pub struct FakeHelper {
     s: Mutex<State>,
@@ -142,6 +145,15 @@ impl FakeHelper {
     }
     pub fn set_element_at(&self, e: Option<Element>) {
         self.st().element_at = e;
+    }
+    /// Makes `element_at` answer `e` for any point inside `area`.
+    pub fn put_at(&self, area: Rect, e: Option<Element>) {
+        self.st().element_in.push((area, e));
+    }
+    /// Queues these events the next time `user_active_since` is called, as if
+    /// they arrived during that check.
+    pub fn push_events_on_activity_check(&self, events: Vec<HelperEvent>) {
+        self.st().events_on_activity_check = Some(events);
     }
     pub fn set_focused(&self, e: Option<Element>) {
         self.st().focused = e;
@@ -197,9 +209,13 @@ impl InputHelper for FakeHelper {
         self.check()?;
         Ok(self.st().current.as_ref().map(|(e, _)| e.clone()).unwrap_or_default())
     }
-    async fn element_at(&self, _p: Point) -> Result<Option<Element>, HelperError> {
+    async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError> {
         self.check()?;
-        Ok(self.st().element_at.clone())
+        let s = self.st();
+        match s.element_in.iter().rev().find(|(area, _)| area.contains(p)) {
+            Some((_, e)) => Ok(e.clone()),
+            None => Ok(s.element_at.clone()),
+        }
     }
     async fn focused(&self) -> Result<Option<Element>, HelperError> {
         self.check()?;
@@ -212,7 +228,11 @@ impl InputHelper for FakeHelper {
     }
     async fn user_active_since(&self, _t: Instant) -> Result<bool, HelperError> {
         self.check()?;
-        Ok(self.st().active)
+        let mut s = self.st();
+        if let Some(events) = s.events_on_activity_check.take() {
+            s.events.push_back(events);
+        }
+        Ok(s.active)
     }
     async fn bar(&self, state: BarState) -> Result<(), HelperError> {
         self.check()?;
