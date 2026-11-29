@@ -61,6 +61,15 @@ brew install brightness          # optional: lets Pikko change screen brightness
 pikko ask "turn the volume down"
 ```
 
+## Automatic updates
+
+Pikko keeps itself up to date, so fixes reach you within hours to a day. It is on by default.
+
+- **Ubuntu:** Ubuntu's own `unattended-upgrades` installs Pikko updates along with its security fixes. Turn it off with `sudo pikko updates off` (and back on with `sudo pikko updates on`); you can still update by hand with `sudo apt upgrade`.
+- **Mac:** the assistant checks for a new release about every six hours and runs `brew upgrade pikkoos/tap/pikko`. The check sends nothing about you or your computer. Turn it off with `pikko updates off`; update by hand with `brew upgrade pikko`.
+
+`pikko updates` shows whether it is on, the version you have and the last check. After an update the assistant restarts itself once it is idle, never in the middle of a request.
+
 ## Roadmap
 
 | Phase | What | How you'll install it |
