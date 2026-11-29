@@ -22,7 +22,8 @@ use pikko_agent::computer::{Element, HelperError, NeverShow, Point, Rect};
 
 use crate::logic::{
     NameParts, OUTLINE_CAP, element_id, element_name, hit_target, intersects_a_screen, is_secure,
-    order_for_redaction, visible, window_id, worth_listing,
+    ListedWindow, must_hide_for_unresponsive, order_for_redaction, visible, window_id,
+    worth_listing,
 };
 
 /// How long one app may take to answer one question.
@@ -243,6 +244,8 @@ struct Walk<'a> {
     visited: &'a mut usize,
     started: Instant,
     out: &'a mut Vec<Element>,
+    /// Set when a top-level child (a window) couldn't be read.
+    unanswered: bool,
 }
 
 impl Walk<'_> {
@@ -274,7 +277,12 @@ impl Walk<'_> {
             return Err(HelperError::Failed(TOO_MUCH.into()));
         }
         *self.visited += 1;
-        let Some(n) = read_node(el, self.names) else { return Ok(()) };
+        let Some(n) = read_node(el, self.names) else {
+            if path.len() == 1 {
+                self.unanswered = true;
+            }
+            return Ok(());
+        };
 
         let own_ctx;
         let mut window = window;
@@ -324,14 +332,6 @@ impl Walk<'_> {
     }
 }
 
-/// One on-screen window from the window server's list.
-struct ListedWindow {
-    pid: i32,
-    number: u32,
-    layer: i64,
-    bounds: Rect,
-}
-
 fn number(d: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<i64> {
     d.get(key)?.downcast_ref::<CFNumber>()?.as_i64()
 }
@@ -344,6 +344,7 @@ fn on_screen_windows() -> Vec<ListedWindow> {
     // SAFETY: these are constant strings exported by CoreGraphics.
     let (k_pid, k_num, k_layer, k_bounds) =
         unsafe { (kCGWindowOwnerPID, kCGWindowNumber, kCGWindowLayer, kCGWindowBounds) };
+    let mut bundles: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
     (0..list.len())
         .filter_map(|i| list.get(i))
         .filter_map(|d| {
@@ -355,11 +356,13 @@ fn on_screen_windows() -> Vec<ListedWindow> {
                 objc2_core_graphics::CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut r)
             };
             ok.then_some(())?;
+            let pid = i32::try_from(number(&d, k_pid)?).ok()?;
             Some(ListedWindow {
-                pid: i32::try_from(number(&d, k_pid)?).ok()?,
+                pid,
                 number: u32::try_from(number(&d, k_num)?).ok()?,
                 layer: number(&d, k_layer).unwrap_or(0),
                 bounds: rect(r),
+                bundle: bundles.entry(pid).or_insert_with(|| bundle_of(pid)).clone(),
             })
         })
         .collect()
@@ -386,6 +389,9 @@ pub fn elements(never_show: &NeverShow, screens: &[Rect]) -> Result<Vec<Element>
     let names = node_names();
     let mut visited = 0;
     let started = Instant::now();
+    // Windows of the apps read below, and which of those apps answered (R12).
+    let mut tried: Vec<ListedWindow> = Vec::new();
+    let mut responsive: Vec<i32> = Vec::new();
     for pid in order {
         let bundle = bundle_of(pid);
         let theirs: Vec<&ListedWindow> = windows.iter().filter(|w| w.pid == pid).collect();
@@ -411,8 +417,9 @@ pub fn elements(never_show: &NeverShow, screens: &[Rect]) -> Result<Vec<Element>
         if SKIPPED_BUNDLES.contains(&bundle.as_str()) || (only_system && Some(pid) != front) {
             continue;
         }
+        tried.extend(theirs.iter().map(|w| (*w).clone()));
         let app = app_element(pid);
-        // An app that doesn't answer at all (or has no accessibility) is passed over.
+        // An app that doesn't answer can't be checked, so its windows are hidden whole (R12).
         let Some(kids) = attr(&app, "AXChildren") else { continue };
         let top = children(&Some(kids));
         let mut walk = Walk {
@@ -424,6 +431,7 @@ pub fn elements(never_show: &NeverShow, screens: &[Rect]) -> Result<Vec<Element>
             visited: &mut visited,
             started,
             out: &mut out,
+            unanswered: false,
         };
         let mut path = Vec::new();
         for (i, child) in top.iter().enumerate() {
@@ -432,7 +440,11 @@ pub fn elements(never_show: &NeverShow, screens: &[Rect]) -> Result<Vec<Element>
             path.pop();
             r?;
         }
+        if !walk.unanswered {
+            responsive.push(pid);
+        }
     }
+    out.extend(must_hide_for_unresponsive(&tried, &responsive));
     Ok(order_for_redaction(out, never_show, OUTLINE_CAP))
 }
 
@@ -573,6 +585,7 @@ pub fn frontmost_sample(n: usize, screens: &[Rect]) -> Result<(String, Vec<(Stri
         visited: &mut visited,
         started: Instant::now(),
         out: &mut out,
+        unanswered: false,
     };
     let mut path = Vec::new();
     for (i, child) in top.iter().enumerate() {

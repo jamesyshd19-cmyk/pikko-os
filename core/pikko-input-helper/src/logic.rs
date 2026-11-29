@@ -370,6 +370,40 @@ pub fn visible(frame: &Rect, screens: &[Rect]) -> bool {
     sized && intersects_a_screen(frame, screens)
 }
 
+/// One on-screen window from the window server's list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedWindow {
+    pub pid: i32,
+    pub number: u32,
+    pub layer: i64,
+    pub bounds: Rect,
+    pub bundle: String,
+}
+
+/// What an unreadable window is called in the list.
+pub const UNANSWERED_NAME: &str = "window that didn't answer";
+
+/// R12: a window whose app didn't answer accessibility can't be checked for
+/// password boxes, so it is hidden whole. Each window in `windows` whose app
+/// is not in `responsive_pids` becomes a must-hide element covering it.
+pub fn must_hide_for_unresponsive(windows: &[ListedWindow], responsive_pids: &[i32]) -> Vec<Element> {
+    windows
+        .iter()
+        .filter(|w| !responsive_pids.contains(&w.pid))
+        .map(|w| Element {
+            id: window_id(w.pid, w.number),
+            role: "AXWindow".into(),
+            name: UNANSWERED_NAME.into(),
+            frame: w.bounds,
+            secure: true,
+            enabled: true,
+            app_bundle: w.bundle.clone(),
+            window_title: String::new(),
+            default_button: false,
+        })
+        .collect()
+}
+
 /// R8: every element that must be hidden comes first and is never cut;
 /// then the rest, at most `cap` of them, in their original order.
 pub fn order_for_redaction(all: Vec<Element>, never_show: &NeverShow, cap: usize) -> Vec<Element> {
@@ -757,6 +791,47 @@ mod tests {
         assert!(!visible(&r(10.0, 10.0, 20.0, 0.0), &screens));
         assert!(!visible(&r(200.0, 10.0, 5.0, 5.0), &screens));
         assert!(!visible(&r(f64::NAN, 10.0, 5.0, 5.0), &screens));
+    }
+
+    fn win(pid: i32, number: u32, x: f64) -> ListedWindow {
+        ListedWindow {
+            pid,
+            number,
+            layer: 0,
+            bounds: Rect { x, y: 20.0, width: 300.0, height: 200.0 },
+            bundle: format!("com.example.app{pid}"),
+        }
+    }
+
+    #[test]
+    fn unresponsive_app_windows_are_hidden_whole() {
+        let windows = [win(10, 1, 0.0), win(20, 2, 400.0), win(10, 3, 800.0)];
+        let hidden = must_hide_for_unresponsive(&windows, &[20]);
+        assert_eq!(hidden.len(), 2, "both windows of the app that didn't answer");
+        for (e, w) in hidden.iter().zip([&windows[0], &windows[2]]) {
+            assert_eq!(e.id, window_id(w.pid, w.number));
+            assert_eq!(e.frame, w.bounds, "covers the whole window");
+            assert!(e.secure, "hidden like a password box");
+            assert_eq!(e.role, "AXWindow");
+            assert_eq!(e.name, UNANSWERED_NAME);
+            assert_eq!(e.app_bundle, w.bundle);
+            assert!(must_hide(e, &NeverShow::default()));
+        }
+        // They go before the cap with the other must-hide elements (R8).
+        let mut all: Vec<Element> =
+            (0..500).map(|i| el(&format!("20:{i}"), "AXButton", "com.example.app20", "")).collect();
+        all.extend(hidden);
+        let out = order_for_redaction(all, &NeverShow::default(), OUTLINE_CAP);
+        assert_eq!(out[0].id, window_id(10, 1));
+        assert_eq!(out[1].id, window_id(10, 3));
+        assert_eq!(out.len(), 2 + OUTLINE_CAP);
+    }
+
+    #[test]
+    fn responsive_apps_windows_are_not_added() {
+        let windows = [win(10, 1, 0.0), win(20, 2, 400.0)];
+        assert!(must_hide_for_unresponsive(&windows, &[10, 20]).is_empty());
+        assert!(must_hide_for_unresponsive(&[], &[]).is_empty());
     }
 
     fn el(id: &str, role: &str, bundle: &str, title: &str) -> Element {
