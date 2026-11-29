@@ -4,6 +4,8 @@
 
 **A free, open-source, Linux-based desktop where you ask and the computer does it.**
 
+**Website: [pikkoos.github.io](https://pikkoos.github.io)**. Try the interactive desktop mock-up, watch the real `pikko` command, and see how it compares with Windows.
+
 Windows makes everyday people fight settings, installers, updates and file formats. Pikko OS puts an AI in the dock. You say what you need:
 
 - "My Wi-Fi keeps dropping." It finds the cause and fixes it after you say OK.
@@ -28,6 +30,7 @@ It still feels like a real operating system: wallpaper, windows, a dock, a contr
 - AI core: [`core/`](core/)
 - Design: [`docs/design/2026-11-27-pikko-os-design.md`](docs/design/2026-11-27-pikko-os-design.md)
 - Concept page: open [`prototype/concept.html`](prototype/concept.html) in a browser
+- Website: [pikkoos.github.io](https://pikkoos.github.io), from [pikkoos/pikkoos.github.io](https://github.com/pikkoos/pikkoos.github.io)
 
 ## Install on Ubuntu (early preview)
 
