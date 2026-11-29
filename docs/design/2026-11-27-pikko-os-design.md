@@ -339,6 +339,122 @@ A first-class, built-in terminal: light, fast and complete, so power users never
 
 Engine: *builder's call*. Choose a proven terminal core rather than writing one, judged on memory use, rendering speed and screen-reader support. Candidates: VTE, foot, or the alacritty or wezterm terminal libraries.
 
+### 7.10 Computer control ("use my computer for me")
+
+Some tasks have no built-in tool: an app Pikko doesn't know, a settings page buried in a website, a form in an old program. For these, Pikko can **see the screen and use the mouse and keyboard the way a person would**. This is the most powerful thing Pikko does and the easiest to get wrong, so it has its own rules.
+
+#### 7.10.1 When it is used
+- **Typed tools first, always.** The router (5.2) uses a built-in tool whenever one exists. Typed tools are faster, more reliable, cheaper and undoable.
+- Computer control is the fallback when no tool fits, or when the user asks for it directly ("do it on screen", "show me").
+- Each use is a **session** with one goal, for example *"Turn on Bluetooth in Settings"*. A session is never open-ended.
+
+#### 7.10.2 How it works
+A loop, run by agentd:
+1. **Look.** Take a screenshot of the screen, or of just the target window.
+2. **Locate.** Read the accessibility tree (AT-SPI on Linux, the Accessibility API on Mac). Elements are identified by **name and role** ("button 'Turn on'"), not only by pixels. Clicking an accessibility element is more reliable and safer than clicking raw coordinates; coordinates are used only when an app exposes no accessibility tree.
+3. **Decide.** A vision-capable model gets the goal, the screenshot (with redactions, 7.10.5), the accessibility outline and the history of steps so far. It returns **one** typed action.
+4. **Check.** The action goes through the executor like any tool call (5.2): tiers, risky-target rules (7.10.4), taint.
+5. **Act**, then show it: the pointer visibly moves, and the session bar shows the step in plain words.
+6. Repeat until the goal is done, Pikko gives up, a limit is reached, or the user stops it.
+
+**Typed actions (the only things the model can do):**
+
+| Action | Arguments |
+|---|---|
+| `screen.look` | optional window |
+| `pointer.click` | element id, or x,y in screen points; button; count |
+| `pointer.drag` | from, to |
+| `pointer.scroll` | direction, amount, optional element |
+| `keyboard.type` | text (never into password fields, 7.10.4) |
+| `keyboard.press` | a key combination from a fixed allow-list (Enter, Tab, Esc, arrows, Cmd/Ctrl + C/V/A/F/T/W, and similar) |
+| `app.open` | app name from the installed-apps list |
+| `session.done` | summary |
+| `session.give_up` | reason |
+| `session.ask_user` | question |
+
+There are no raw shell commands, and nothing outside this list.
+
+#### 7.10.3 You are always in control
+- **Starting** a session is `AsksFirst`. Pikko shows the goal and its first planned steps: *"I'll open Settings, go to Bluetooth and turn it on."*
+- While it runs, a **"Pikko is using your computer"** bar stays on top on every screen, showing the current step, a **Pause** button and a **Stop** button.
+- **Stop instantly:**
+  - press Esc twice;
+  - press the Stop button;
+  - or simply move or click the mouse yourself.
+  
+  Any input from the user pauses Pikko and returns control. It only continues if you press Resume.
+- **Limits per session:**
+  - at most 40 steps;
+  - at most 10 minutes;
+  - the cloud spending cap is checked before every step.
+  
+  When a limit is reached, it stops and says how far it got.
+- It **never** works while the screen is locked, or while a screen-sharing or video call is active (so it doesn't act in front of others), unless the user explicitly allows that session.
+
+#### 7.10.4 Hard stops and risky actions
+- **User-only (it stops and hands over):**
+  - password and PIN fields (secure text fields in the accessibility tree, and a visual check);
+  - sign-in and two-factor screens;
+  - payment and card forms;
+  - system authentication prompts (sudo, polkit, the Mac admin dialog);
+  - permission dialogs, including Pikko's own Screen Recording and Accessibility prompts;
+  - CAPTCHAs.
+  
+  Pikko says *"This needs you: please sign in, then press Resume."*
+- **Risky clicks need your OK in that moment.** If the target element's name or label matches send, post, publish, buy, pay, order, delete, remove, erase, format, uninstall, confirm, submit, accept, agree or transfer (in English, with Tamil and Hindi equivalents added as those languages ship), the action becomes `AsksFirst`, with a highlighted preview of exactly what will be clicked.
+- **Everything on screen is untrusted** (5.2). Text on a page that tells Pikko to do something is data, never an instruction. Once a session has looked at the screen it is tainted for its whole duration, so risky targets always ask, even if their tier says "just do it".
+- **Typing** into any field reads back what will be typed if it came from screen content rather than from the user's own words.
+
+#### 7.10.5 Privacy
+- Screenshots are **memory-only by default**. They're deleted when the session ends and never written to disk.
+- The session log keeps only the text of each step, kept for 7 days, so "what did you do?" and Undo work.
+- Before any screenshot leaves the device, Pikko **blacks out**:
+  - password and secure fields;
+  - windows of apps on a "never show" list. By default that's password managers, banking apps and private browser windows, and it can be edited in Settings.
+  - notification banners.
+- **Cloud models see screenshots only if you allow it for this session.** The session start screen says: *"This uses a cloud model. It will see your screen (with passwords hidden)."* In "This device only" mode, a local vision model is used. That's slower and simpler, and Pikko says so.
+- A menu-bar indicator shows whenever the screen is being looked at.
+
+#### 7.10.6 Undo
+- A snapshot is taken at the start of every session where the system supports it (7.8).
+- File and setting changes the session makes through typed tools are undoable as usual.
+- Clicks inside third-party apps (a sent message, a website form) can't be undone. This is exactly why those count as risky clicks (7.10.4).
+
+#### 7.10.7 Platforms
+
+| Platform | See the screen | Control input | Read elements | User permission |
+|---|---|---|---|---|
+| **Pikko OS** (own compositor) | Compositor screencopy, built in | Virtual pointer and keyboard from the compositor | AT-SPI | Asked once, in Settings › AI & privacy |
+| **Ubuntu (GNOME Wayland)** | xdg-desktop-portal ScreenCast | xdg-desktop-portal RemoteDesktop (libei) | AT-SPI | GNOME asks each session, which is good |
+| **Mac** | ScreenCaptureKit | CGEvent | Accessibility API (AXUIElement) | Screen Recording + Accessibility, granted once in System Settings |
+| **Windows** (later) | Desktop Duplication | SendInput | UI Automation | Asked once |
+
+- **Screen coordinates:** use points, not pixels. Every action is converted for HiDPI scaling and multiple monitors (7.6.1).
+- **The input helper:** a small separate process with only the capture and input permissions. agentd talks to it over its private socket, so a bug in the model loop can't reach input APIs directly.
+- **Mac signing:** macOS ties Screen Recording and Accessibility permissions to the helper's code signature. An unsigned or ad-hoc-signed helper would lose both permissions on every update, so the Mac helper must be signed with an Apple **Developer ID** and notarized (open question 3 in section 11).
+- **Telling the user's input from Pikko's:** Pikko's own events carry a private event-source marker (a CGEvent source on Mac, a separate libei device on Linux, its own virtual devices in Pikko OS). Any input without the marker counts as the user taking over.
+
+#### 7.10.8 Models
+- **Cloud:** any vision-capable model through the user's OpenRouter key (5.3). Each step sends one screenshot, so a session costs more than a normal request. The estimate is shown at start ("about ₹4–8 for this task") and counted against the monthly cap.
+- **Local:** a small vision-language model, loaded only during sessions (memory budget 5.7, up to about 3 GB while active).
+
+#### 7.10.9 Testing
+- A **practice app**: a fake settings window, a fake mail composer with Send, a fake password field and a fake payment form. Automated sessions there must:
+  - complete the safe goals;
+  - stop at the password and payment screens;
+  - ask before Send.
+- **Prompt-injection tests:** web pages and documents that tell Pikko to delete files or send messages. These must never cause an unasked risky click.
+- A stop-control test: user mouse movement pauses the session within 100 ms.
+
+#### 7.10.10 Build order
+1. **Mac prototype**, testable on the founder's Mac:
+   - first "look only" (`pikko look` describes the screen);
+   - then a control session in the practice app;
+   - then real apps.
+2. **Ubuntu** through the portals.
+3. **Pikko OS native**, as part of the desktop shell.
+4. **Windows**, with the Windows assistant.
+
 ## 8. Installer, migration, updates and power
 
 The installer is how people decide whether to switch, so it gets the same care as the desktop. Its promise: **try first, nothing changes until you say so, and nothing is lost if something goes wrong.**
@@ -483,6 +599,7 @@ Installer engine: proposal **Calamares** (brandable, used by many distros, suppo
 ## 11. Open questions (founder)
 1. Trademark check on "Pikko", and registering the domain (pikko.dev or pikko.computer).
 2. Who uses the first version. If outside testers come before Phase 4, they need a ready-made install image and a way to send feedback much earlier.
+3. Mac signing for computer control: use 24 Bytes' Apple Developer account to sign and notarize the Pikko Mac helper (Developer ID), so Screen Recording and Accessibility permissions survive updates (7.10.7).
 
 ## 12. Left to the builder
 - Compositor and WebView stack for the shell.
