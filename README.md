@@ -70,6 +70,10 @@ Pikko keeps itself up to date, so fixes reach you within hours to a day. It is o
 
 `pikko updates` shows whether it is on, the version you have and the last check. After an update the assistant restarts itself once it is idle, never in the middle of a request.
 
+If you installed Pikko 0.2.x, update once by hand (`sudo apt update && sudo apt upgrade`, or `brew update && brew upgrade pikko`); from then on it updates itself.
+
+For maintainers: the release workflow's tap bump runs in the `homebrew-tap` GitHub environment, which is meant to hold the `HOMEBREW_TAP_DEPLOY_KEY` secret limited to `v*` tags.
+
 ## Roadmap
 
 | Phase | What | How you'll install it |
