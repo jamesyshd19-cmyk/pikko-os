@@ -11,6 +11,7 @@ fn el(role: &str, name: &str) -> Element {
         enabled: true,
         app_bundle: "com.apple.mail".into(),
         window_title: "Inbox".into(),
+        default_button: false,
     }
 }
 

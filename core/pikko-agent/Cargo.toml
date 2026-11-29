@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+image = { version = "~0.25", default-features = false, features = ["png"] }
 async-trait = "~0.1"
 regex = "~1.13"
 reqwest = { version = "~0.13", default-features = false, features = ["rustls", "json"] }

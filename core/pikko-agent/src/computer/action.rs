@@ -41,6 +41,8 @@ pub struct Element {
     pub enabled: bool,
     pub app_bundle: String,
     pub window_title: String,
+    /// True when this is the button Enter would press in its window.
+    pub default_button: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

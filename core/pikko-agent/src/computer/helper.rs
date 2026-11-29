@@ -1,0 +1,193 @@
+//! What the on-screen helper can do, and a scripted stand-in for tests.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use async_trait::async_trait;
+
+use super::action::{ComputerAction, Element, Point, Rect};
+
+/// A screen image. `scale` is pixels per point; a point `p` lands on pixel
+/// `(p - origin) * scale`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Capture {
+    pub png: Vec<u8>,
+    pub origin: Point,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Accessibility,
+    ScreenRecording,
+    InputMonitoring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HelperError {
+    #[error("Pikko needs a permission to control the screen.")]
+    PermissionMissing { which: Permission },
+    #[error("The screen helper isn't running.")]
+    Unreachable,
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// What the status bar shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BarState {
+    Hidden,
+    Working,
+    Paused,
+    NeedsYou(String),
+}
+
+/// Things the person did on the status bar or keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperEvent {
+    Stop,
+    Pause,
+    Resume,
+}
+
+#[async_trait]
+pub trait InputHelper: Send + Sync {
+    async fn screens(&self) -> Result<Vec<Rect>, HelperError>;
+    async fn capture(&self, window: Option<&str>) -> Result<Capture, HelperError>;
+    /// The front window plus visible windows, at most 400 elements.
+    async fn elements(&self) -> Result<Vec<Element>, HelperError>;
+    async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError>;
+    async fn focused(&self) -> Result<Option<Element>, HelperError>;
+    async fn perform(&self, a: &ComputerAction) -> Result<(), HelperError>;
+    async fn user_active_since(&self, t: Instant) -> Result<bool, HelperError>;
+    async fn bar(&self, state: BarState) -> Result<(), HelperError>;
+    /// Stop, pause and resume requests since the last call.
+    async fn events(&self) -> Result<Vec<HelperEvent>, HelperError>;
+}
+
+#[derive(Default)]
+struct State {
+    screens: Vec<Rect>,
+    steps: VecDeque<(Vec<Element>, Capture)>,
+    current: Option<(Vec<Element>, Capture)>,
+    element_at: Option<Element>,
+    focused: Option<Element>,
+    active: bool,
+    events: VecDeque<Vec<HelperEvent>>,
+    fail: Option<HelperError>,
+    performed: Vec<ComputerAction>,
+    bars: Vec<BarState>,
+}
+
+/// Scripted helper: nothing real is touched.
+#[derive(Default)]
+pub struct FakeHelper {
+    s: Mutex<State>,
+}
+
+impl FakeHelper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn st(&self) -> std::sync::MutexGuard<'_, State> {
+        self.s.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set_screens(&self, screens: Vec<Rect>) {
+        self.st().screens = screens;
+    }
+    /// Queues one step's element tree and image. Each `elements` call moves
+    /// to the next queued step; the last one repeats. `capture` shows the
+    /// current step.
+    pub fn push_step(&self, elements: Vec<Element>, capture: Capture) {
+        let mut s = self.st();
+        if s.current.is_none() {
+            s.current = Some((elements, capture));
+        } else {
+            s.steps.push_back((elements, capture));
+        }
+    }
+    pub fn set_element_at(&self, e: Option<Element>) {
+        self.st().element_at = e;
+    }
+    pub fn set_focused(&self, e: Option<Element>) {
+        self.st().focused = e;
+    }
+    pub fn set_user_active(&self, active: bool) {
+        self.st().active = active;
+    }
+    /// Queues the events returned by one `events` call.
+    pub fn push_events(&self, events: Vec<HelperEvent>) {
+        self.st().events.push_back(events);
+    }
+    /// Makes every call fail as if a permission were switched off.
+    pub fn fail_with_permission(&self, which: Permission) {
+        self.st().fail = Some(HelperError::PermissionMissing { which });
+    }
+    pub fn clear_failure(&self) {
+        self.st().fail = None;
+    }
+    pub fn performed(&self) -> Vec<ComputerAction> {
+        self.st().performed.clone()
+    }
+    pub fn bar_states(&self) -> Vec<BarState> {
+        self.st().bars.clone()
+    }
+    fn check(&self) -> Result<(), HelperError> {
+        match &self.st().fail {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl InputHelper for FakeHelper {
+    async fn screens(&self) -> Result<Vec<Rect>, HelperError> {
+        self.check()?;
+        Ok(self.st().screens.clone())
+    }
+    async fn capture(&self, _window: Option<&str>) -> Result<Capture, HelperError> {
+        self.check()?;
+        self.st()
+            .current
+            .as_ref()
+            .map(|(_, c)| c.clone())
+            .ok_or_else(|| HelperError::Failed("There is nothing on screen to look at.".into()))
+    }
+    async fn elements(&self) -> Result<Vec<Element>, HelperError> {
+        self.check()?;
+        let mut s = self.st();
+        let shown = s.current.as_ref().map(|(e, _)| e.clone()).unwrap_or_default();
+        if let Some(next) = s.steps.pop_front() {
+            s.current = Some(next);
+        }
+        Ok(shown)
+    }
+    async fn element_at(&self, _p: Point) -> Result<Option<Element>, HelperError> {
+        self.check()?;
+        Ok(self.st().element_at.clone())
+    }
+    async fn focused(&self) -> Result<Option<Element>, HelperError> {
+        self.check()?;
+        Ok(self.st().focused.clone())
+    }
+    async fn perform(&self, a: &ComputerAction) -> Result<(), HelperError> {
+        self.check()?;
+        self.st().performed.push(a.clone());
+        Ok(())
+    }
+    async fn user_active_since(&self, _t: Instant) -> Result<bool, HelperError> {
+        self.check()?;
+        Ok(self.st().active)
+    }
+    async fn bar(&self, state: BarState) -> Result<(), HelperError> {
+        self.check()?;
+        self.st().bars.push(state);
+        Ok(())
+    }
+    async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
+        self.check()?;
+        Ok(self.st().events.pop_front().unwrap_or_default())
+    }
+}

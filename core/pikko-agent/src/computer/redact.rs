@@ -1,0 +1,54 @@
+//! Hides secrets in a screen image before it leaves the computer.
+
+use std::io::Cursor;
+
+use image::{ImageFormat, Rgba};
+
+use super::action::{Element, Rect};
+use super::helper::Capture;
+use super::rules::NeverShow;
+
+const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
+
+fn must_hide(e: &Element, never_show: &NeverShow) -> bool {
+    e.secure
+        || e.role == "AXSecureTextField"
+        || e.app_bundle.eq_ignore_ascii_case(NOTIFICATION_CENTER)
+        || never_show.hides(e)
+}
+
+fn to_pixels(r: &Rect, cap: &Capture) -> (f64, f64, f64, f64) {
+    (
+        (r.x - cap.origin.x) * cap.scale,
+        (r.y - cap.origin.y) * cap.scale,
+        (r.x + r.width - cap.origin.x) * cap.scale,
+        (r.y + r.height - cap.origin.y) * cap.scale,
+    )
+}
+
+/// Returns the image as PNG with black boxes over password boxes, never-show
+/// windows and notification banners. If the image can't be read, nothing is
+/// sent: the result is empty.
+pub fn redact(capture: &Capture, elements: &[Element], never_show: &NeverShow) -> Vec<u8> {
+    let Ok(img) = image::load_from_memory_with_format(&capture.png, ImageFormat::Png) else {
+        return Vec::new();
+    };
+    let mut img = img.to_rgba8();
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    for e in elements.iter().filter(|e| must_hide(e, never_show)) {
+        let (x0, y0, x1, y1) = to_pixels(&e.frame, capture);
+        // Round outward so the box never leaves an edge uncovered.
+        let (x0, y0) = (x0.floor().clamp(0.0, w) as u32, y0.floor().clamp(0.0, h) as u32);
+        let (x1, y1) = (x1.ceil().clamp(0.0, w) as u32, y1.ceil().clamp(0.0, h) as u32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    match img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png) {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
+    }
+}
