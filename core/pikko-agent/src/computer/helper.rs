@@ -24,6 +24,25 @@ pub enum Permission {
     InputMonitoring,
 }
 
+impl Permission {
+    /// What is missing and how to switch it on, in plain words.
+    pub fn how_to_turn_on(&self) -> String {
+        let (what, pane) = match self {
+            Self::Accessibility => ("use the mouse and keyboard", "Accessibility"),
+            Self::ScreenRecording => (
+                "see the screen",
+                "Screen & System Audio Recording (called Screen Recording on older Macs)",
+            ),
+            Self::InputMonitoring => ("notice when you use the mouse or keyboard", "Input Monitoring"),
+        };
+        format!(
+            "Pikko can't {what} because a permission is switched off. To switch it on: \
+             open System Settings, choose Privacy & Security, then {pane}, and turn on Pikko. \
+             Then ask me again."
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HelperError {
     #[error("Pikko needs a permission to control the screen.")]
@@ -78,13 +97,18 @@ struct State {
     fail: Option<HelperError>,
     performed: Vec<ComputerAction>,
     bars: Vec<BarState>,
+    captures: usize,
 }
 
 /// Scripted helper: nothing real is touched.
 ///
-/// One step cursor serves `capture`, `elements`, `element_at` and `focused`,
-/// so they always describe the same moment. The cursor moves only when a test
-/// calls `advance`; `perform` does not move it. Past the last step it stays.
+/// One step cursor serves `capture` and `elements`, so they always describe
+/// the same moment. The cursor moves only when a test calls `advance`;
+/// `perform` does not move it. Past the last step it stays.
+///
+/// `element_at` and `focused` are separate fixed values (`set_element_at`,
+/// `set_focused`) that don't follow the cursor, so a test can change them
+/// between a look and an action.
 #[derive(Default)]
 pub struct FakeHelper {
     s: Mutex<State>,
@@ -142,6 +166,10 @@ impl FakeHelper {
     pub fn bar_states(&self) -> Vec<BarState> {
         self.st().bars.clone()
     }
+    /// How many times the screen was captured.
+    pub fn captures(&self) -> usize {
+        self.st().captures
+    }
     fn check(&self) -> Result<(), HelperError> {
         match &self.st().fail {
             Some(e) => Err(e.clone()),
@@ -158,8 +186,9 @@ impl InputHelper for FakeHelper {
     }
     async fn capture(&self, _window: Option<&str>) -> Result<Capture, HelperError> {
         self.check()?;
-        self.st()
-            .current
+        let mut s = self.st();
+        s.captures += 1;
+        s.current
             .as_ref()
             .map(|(_, c)| c.clone())
             .ok_or_else(|| HelperError::Failed("There is nothing on screen to look at.".into()))

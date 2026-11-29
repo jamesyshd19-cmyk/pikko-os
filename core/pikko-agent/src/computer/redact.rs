@@ -8,7 +8,7 @@ use super::action::{Element, Rect};
 use super::helper::Capture;
 use super::rules::NeverShow;
 
-const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
+pub(crate) const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
 
 fn must_hide(e: &Element, never_show: &NeverShow) -> bool {
     e.secure
