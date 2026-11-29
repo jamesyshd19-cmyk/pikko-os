@@ -56,8 +56,7 @@ pub enum Response {
     Error { message: String },
 }
 
-/// `$XDG_RUNTIME_DIR/pikko/agentd.sock`, if there is a runtime folder.
+/// The default socket on this machine, if one can be worked out.
 pub fn default_socket_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-    Some(PathBuf::from(dir).join("pikko").join("agentd.sock"))
+    crate::paths::default_socket().ok()
 }

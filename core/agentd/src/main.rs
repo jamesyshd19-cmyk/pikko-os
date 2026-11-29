@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Parser;
-use pikko_agent::ipc::{Request, Response, default_socket_path};
+use pikko_agent::ipc::{Request, Response};
+use pikko_agent::paths::{SocketPathError, default_socket};
 use pikko_agent::model::{
     DEFAULT_CLOUD_URL, DEFAULT_LOCAL_URL, ModelChooser, OpenAiCompatClient, SpendTracker,
 };
@@ -57,7 +58,11 @@ fn secret_store() -> Arc<dyn SecretStore> {
     {
         Arc::new(pikko_agent::secrets::KeyringStore)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(pikko_agent::secrets::MacKeychainStore)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Arc::new(MemoryStore::default())
     }
@@ -209,9 +214,16 @@ fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     let args = Args::parse();
-    let Some(socket) = args.socket.clone().or_else(default_socket_path) else {
-        eprintln!("I couldn't find where to listen. Use --socket to tell me.");
-        return std::process::ExitCode::from(1);
+    let socket = match args.socket.clone().map(Ok).unwrap_or_else(default_socket) {
+        Ok(s) => s,
+        Err(SocketPathError::NotFound) => {
+            eprintln!("I couldn't find where to listen. Use --socket to tell me.");
+            return std::process::ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return std::process::ExitCode::from(1);
+        }
     };
     let listener = match bind(&socket) {
         Ok(l) => l,
