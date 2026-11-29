@@ -41,6 +41,15 @@ fn a_prerelease_is_older_than_its_release() {
 }
 
 #[test]
+fn numeric_prerelease_parts_compare_as_numbers() {
+    assert!(v("0.3.0-rc.10") > v("0.3.0-rc.2"));
+    assert!(v("0.3.0-rc.1") < v("0.3.0-rc.1.1"), "more parts sort later");
+    assert!(v("0.3.0-1") < v("0.3.0-alpha"), "numbers sort before words");
+    assert!(v("0.3.0-alpha") < v("0.3.0-beta"));
+    assert!(v("0.3.0-rc.2") == v("0.3.0-rc.2"));
+}
+
+#[test]
 fn this_build_knows_its_own_version() {
     assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
 }
@@ -85,6 +94,11 @@ fn a_newer_tag_means_upgrade() {
 fn the_same_or_an_older_tag_means_up_to_date() {
     assert_eq!(decide(&v("0.2.0"), "v0.2.0"), Ok(Decision::UpToDate));
     assert_eq!(decide(&v("0.2.0"), "v0.1.9"), Ok(Decision::UpToDate));
+}
+
+#[test]
+fn a_prerelease_tag_is_never_installed() {
+    assert_eq!(decide(&v("0.2.0"), "v0.3.0-rc.1"), Ok(Decision::UpToDate));
 }
 
 #[test]
@@ -253,9 +267,46 @@ fn the_upgrade_command_is_fixed() {
     let inv = brew_upgrade(PathBuf::from("/opt/homebrew/bin/brew"));
     assert_eq!(inv.program, PathBuf::from("/opt/homebrew/bin/brew"));
     assert_eq!(inv.args, vec!["upgrade".to_string(), "pikkoos/tap/pikko".to_string()]);
-    assert_eq!(inv.set_env, vec![("NONINTERACTIVE".to_string(), "1".to_string())]);
+    assert_eq!(
+        inv.set_env,
+        vec![
+            ("NONINTERACTIVE".to_string(), "1".to_string()),
+            // brew refreshes taps only this often; the default (a day) would
+            // often miss a release published minutes ago.
+            ("HOMEBREW_AUTO_UPDATE_SECS".to_string(), "300".to_string()),
+        ]
+    );
     assert_eq!(inv.remove_env, vec!["HOMEBREW_NO_INSTALL_CLEANUP".to_string()]);
     assert_eq!(inv.timeout, BREW_TIMEOUT);
+}
+
+#[test]
+fn the_version_check_command_is_fixed() {
+    let inv = brew_list_versions(PathBuf::from("/usr/local/bin/brew"));
+    assert_eq!(inv.program, PathBuf::from("/usr/local/bin/brew"));
+    assert_eq!(inv.args, vec!["list", "--versions", "pikko"]);
+    assert_eq!(inv.set_env, vec![("NONINTERACTIVE".to_string(), "1".to_string())]);
+    assert_eq!(inv.timeout, Duration::from_secs(60));
+}
+
+#[test]
+fn installed_versions_are_read_from_brew_list() {
+    assert_eq!(installed_versions("pikko 0.2.0 0.2.1\n"), vec![v("0.2.0"), v("0.2.1")]);
+    assert_eq!(installed_versions("pikko 0.2.1"), vec![v("0.2.1")]);
+    assert_eq!(installed_versions(""), vec![]);
+    assert_eq!(installed_versions("other 9.9.9\npikko 0.2.0_1\n"), vec![v("0.2.0")], "brew revisions are ignored");
+}
+
+#[test]
+fn only_a_homebrew_installed_agentd_updates_itself() {
+    let brew = Path::new("/opt/homebrew/bin/brew");
+    assert!(installed_by_brew(Path::new("/opt/homebrew/opt/pikko/bin/agentd"), brew));
+    assert!(installed_by_brew(Path::new("/opt/homebrew/Cellar/pikko/0.2.0/bin/agentd"), brew));
+    assert!(!installed_by_brew(Path::new("/Users/a/code/pikko-os/core/target/debug/agentd"), brew));
+    assert!(!installed_by_brew(Path::new("/opt/homebrew/opt/pikko-other/bin/agentd"), brew));
+    assert!(!installed_by_brew(Path::new("/usr/local/opt/pikko/bin/agentd"), brew), "another prefix");
+    let intel = Path::new("/usr/local/bin/brew");
+    assert!(installed_by_brew(Path::new("/usr/local/opt/pikko/bin/agentd"), intel));
 }
 
 #[test]
@@ -267,7 +318,8 @@ fn the_process_runner_reports_success_failure_and_timeouts() {
         remove_env: vec!["HOME".into()],
         timeout: Duration::from_millis(timeout_ms),
     };
-    assert_eq!(ProcessRunner.run(&inv("/usr/bin/true", &[], 5000)), Ok(()));
+    assert_eq!(ProcessRunner.run(&inv("/usr/bin/true", &[], 5000)), Ok(String::new()));
+    assert_eq!(ProcessRunner.run(&inv("/bin/sh", &["-c", "echo pikko 0.2.1"], 5000)), Ok("pikko 0.2.1\n".into()));
     assert!(ProcessRunner.run(&inv("/usr/bin/false", &[], 5000)).is_err());
     let started = std::time::Instant::now();
     let err = ProcessRunner.run(&inv("/bin/sleep", &["5"], 200)).unwrap_err();
@@ -285,6 +337,58 @@ fn the_process_runner_reports_success_failure_and_timeouts() {
     assert!(!env.lines().any(|l| l.starts_with("HOME=")));
 }
 
+#[test]
+fn a_timeout_stops_the_whole_process_group_and_never_hangs() {
+    // A child that leaves a grandchild holding the output pipes: killing only
+    // the child would leave the reader waiting for the grandchild.
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("grandchild");
+    let script = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+    let inv = Invocation {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), script],
+        set_env: vec![],
+        remove_env: vec![],
+        timeout: Duration::from_millis(500),
+    };
+    let started = std::time::Instant::now();
+    let err = ProcessRunner.run(&inv).unwrap_err();
+    assert!(err.contains("took too long"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    assert!(!alive, "the grandchild was left running");
+}
+
+#[test]
+fn output_held_open_by_an_escaped_process_does_not_block_past_the_deadline() {
+    // The grandchild leaves the process group (setsid via perl), so the group
+    // kill can't reach it; the runner must still return on time.
+    if !Path::new("/usr/bin/perl").exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("escaped");
+    let script = format!(
+        "/usr/bin/perl -e 'use POSIX; if (fork()==0) {{ POSIX::setsid(); open(F, \">{}\"); print F $$; close F; sleep 30; exit 0 }}'; sleep 30",
+        pidfile.display()
+    );
+    let inv = Invocation {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), script],
+        set_env: vec![],
+        remove_env: vec![],
+        timeout: Duration::from_millis(500),
+    };
+    let started = std::time::Instant::now();
+    assert!(ProcessRunner.run(&inv).is_err());
+    assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+    }
+}
+
 // ------------------------------------------------------------ one check
 
 struct FakeSource {
@@ -300,19 +404,31 @@ impl ReleaseSource for FakeSource {
     }
 }
 
-#[derive(Default)]
 struct FakeRunner {
-    fail: Option<String>,
+    upgrade: Result<String, String>,
+    list: Result<String, String>,
+    panic: bool,
     seen: Mutex<Vec<Invocation>>,
 }
 
-impl Runner for FakeRunner {
-    fn run(&self, inv: &Invocation) -> Result<(), String> {
-        self.seen.lock().unwrap().push(inv.clone());
-        match &self.fail {
-            Some(m) => Err(m.clone()),
-            None => Ok(()),
+impl Default for FakeRunner {
+    fn default() -> Self {
+        FakeRunner {
+            upgrade: Ok(String::new()),
+            list: Ok("pikko 0.2.1\n".into()),
+            panic: false,
+            seen: Mutex::new(Vec::new()),
         }
+    }
+}
+
+impl Runner for FakeRunner {
+    fn run(&self, inv: &Invocation) -> Result<String, String> {
+        self.seen.lock().unwrap().push(inv.clone());
+        if self.panic {
+            panic!("runner blew up");
+        }
+        if inv.args[0] == "upgrade" { self.upgrade.clone() } else { self.list.clone() }
     }
 }
 
@@ -360,8 +476,9 @@ async fn a_newer_release_runs_brew_upgrade_once_and_records_it() {
     assert_eq!(st.current, "0.2.0");
     assert_eq!(st.latest.as_deref(), Some("0.2.1"));
     let seen = s.runner.seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
+    assert_eq!(seen.len(), 2);
     assert_eq!(seen[0], brew_upgrade(PathBuf::from("/opt/homebrew/bin/brew")));
+    assert_eq!(seen[1], brew_list_versions(PathBuf::from("/opt/homebrew/bin/brew")));
     assert_eq!(load_status(&s.updater.status), Some(st));
     assert!(!s.updater.upgrading.load(SeqCst), "the busy flag is cleared afterwards");
 }
@@ -386,7 +503,7 @@ async fn a_network_failure_is_recorded_quietly() {
 
 #[tokio::test]
 async fn a_failed_upgrade_is_recorded() {
-    let runner = FakeRunner { fail: Some("brew said no".into()), ..Default::default() };
+    let runner = FakeRunner { upgrade: Err("brew said no".into()), ..Default::default() };
     let s = setup(Ok("v0.2.1"), runner, true);
     let st = s.updater.check_once().await.unwrap();
     assert_eq!(
@@ -394,6 +511,54 @@ async fn a_failed_upgrade_is_recorded() {
         CheckOutcome::UpgradeFailed { to: "0.2.1".into(), message: "brew said no".into() }
     );
     assert!(!s.updater.upgrading.load(SeqCst));
+}
+
+#[tokio::test]
+async fn brew_saying_already_installed_is_not_an_upgrade() {
+    // The tap hasn't caught up yet: brew exits 0 but nothing changed.
+    let runner = FakeRunner { list: Ok("pikko 0.2.0\n".into()), ..Default::default() };
+    let s = setup(Ok("v0.2.1"), runner, true);
+    let st = s.updater.check_once().await.unwrap();
+    assert_eq!(st.outcome, CheckOutcome::NotInTapYet { to: "0.2.1".into() });
+    assert!(st.outcome.words().contains("the tap doesn't have 0.2.1 yet"), "{}", st.outcome.words());
+}
+
+#[tokio::test]
+async fn an_unconfirmed_upgrade_is_not_recorded_as_done() {
+    let runner = FakeRunner { list: Err("brew list failed".into()), ..Default::default() };
+    let s = setup(Ok("v0.2.1"), runner, true);
+    let st = s.updater.check_once().await.unwrap();
+    match st.outcome {
+        CheckOutcome::UpgradeFailed { message, .. } => assert!(message.contains("couldn't confirm"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_prerelease_from_github_is_ignored() {
+    let s = setup(Ok("v0.3.0-rc.1"), FakeRunner::default(), true);
+    let st = s.updater.check_once().await.unwrap();
+    assert_eq!(st.outcome, CheckOutcome::UpToDate);
+    assert!(s.runner.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_busy_flag_resets_even_if_the_runner_panics() {
+    let runner = FakeRunner { panic: true, ..Default::default() };
+    let s = setup(Ok("v0.2.1"), runner, true);
+    let st = s.updater.check_once().await.unwrap();
+    assert!(matches!(st.outcome, CheckOutcome::UpgradeFailed { .. }), "{:?}", st.outcome);
+    assert!(!s.updater.upgrading.load(SeqCst));
+}
+
+#[test]
+fn the_busy_guard_resets_on_drop() {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let _g = Busy::set(&flag);
+        assert!(flag.load(SeqCst));
+    }
+    assert!(!flag.load(SeqCst));
 }
 
 #[tokio::test]
@@ -441,6 +606,38 @@ fn turning_on_with_nothing_there_writes_the_standard_drop_in() {
     let p = dir.path().join(APT_DROPIN);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), APT_DROPIN_CONTENT);
     assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
+}
+
+#[test]
+fn turning_on_writes_the_shipped_drop_in_not_an_old_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join(APT_DROPIN_DISABLED), "// an old version\n").unwrap();
+    apt_set(d, true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join(APT_DROPIN)).unwrap(), APT_DROPIN_CONTENT);
+    assert!(!d.join(APT_DROPIN_DISABLED).exists());
+    assert_eq!(std::fs::metadata(d.join(APT_DROPIN)).unwrap().permissions().mode() & 0o777, 0o644);
+    // Nothing else is left behind for apt to complain about.
+    let names: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from(APT_DROPIN)]);
+}
+
+#[test]
+fn turning_on_refreshes_a_locally_changed_drop_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join(APT_DROPIN), "// edited\n").unwrap();
+    apt_set(d, true).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join(APT_DROPIN)).unwrap(), APT_DROPIN_CONTENT);
+}
+
+#[test]
+fn the_periodic_unattended_upgrade_setting_is_read_from_apt_config() {
+    let dump = "APT::Periodic \"\";\nAPT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n";
+    assert_eq!(unattended_upgrade_period(dump).as_deref(), Some("1"));
+    assert_eq!(unattended_upgrade_period("APT::Periodic::Unattended-Upgrade \"0\";").as_deref(), Some("0"));
+    assert_eq!(unattended_upgrade_period("APT::Periodic::Unattended-Upgrade-Extra \"1\";"), None);
+    assert_eq!(unattended_upgrade_period(""), None);
 }
 
 #[test]

@@ -1189,6 +1189,7 @@ name = "pikko-agent"
 version = "0.2.0"
 dependencies = [
  "async-trait",
+ "libc",
  "regex",
  "reqwest",
  "secret-service",

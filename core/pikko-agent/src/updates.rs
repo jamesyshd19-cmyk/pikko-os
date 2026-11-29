@@ -26,6 +26,9 @@ pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const BREW_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait for output pipes after the program ended or was killed.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
 const BREW_PLACES: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 const FORMULA: &str = "pikkoos/tap/pikko";
 
@@ -79,8 +82,32 @@ impl Ord for Version {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => cmp_pre(a, b),
             })
+    }
+}
+
+/// Semver pre-release order: dot-separated parts left to right; numbers
+/// compare as numbers and sort before words; more parts sort later.
+fn cmp_pre(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.split('.'), b.split('.'));
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                let o = match (p.parse::<u64>(), q.parse::<u64>()) {
+                    (Ok(m), Ok(n)) => m.cmp(&n),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => p.cmp(q),
+                };
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+        }
     }
 }
 
@@ -123,11 +150,12 @@ pub enum Decision {
     Upgrade(Version),
 }
 
-/// Compares the running version with the latest release tag.
+/// Compares the running version with the latest release tag. Pre-releases
+/// are never installed automatically.
 pub fn decide(current: &Version, latest_tag: &str) -> Result<Decision, String> {
     let latest = Version::parse(latest_tag)
         .ok_or_else(|| format!("the latest release has an unexpected name ({latest_tag})"))?;
-    Ok(if latest > *current { Decision::Upgrade(latest) } else { Decision::UpToDate })
+    Ok(if latest.pre.is_none() && latest > *current { Decision::Upgrade(latest) } else { Decision::UpToDate })
 }
 
 // ------------------------------------------------------------ settings
@@ -222,6 +250,8 @@ pub enum CheckOutcome {
     UpToDate,
     Upgraded { to: String },
     UpgradeFailed { to: String, message: String },
+    /// brew ran fine but still has the old version: the tap hasn't caught up.
+    NotInTapYet { to: String },
     CheckFailed { message: String },
     NoBrew,
 }
@@ -232,6 +262,9 @@ impl CheckOutcome {
             CheckOutcome::UpToDate => "up to date".into(),
             CheckOutcome::Upgraded { to } => format!("updated to {to}; Pikko restarts when idle"),
             CheckOutcome::UpgradeFailed { to, message } => format!("couldn't update to {to}: {message}"),
+            CheckOutcome::NotInTapYet { to } => {
+                format!("the tap doesn't have {to} yet; I'll try again at the next check")
+            }
             CheckOutcome::CheckFailed { message } => format!("couldn't check for updates: {message}"),
             CheckOutcome::NoBrew => "a newer version exists, but Homebrew wasn't found".into(),
         }
@@ -322,7 +355,8 @@ pub struct Invocation {
 }
 
 pub trait Runner: Send + Sync {
-    fn run(&self, inv: &Invocation) -> Result<(), String>;
+    /// Runs the program and returns what it printed on standard output.
+    fn run(&self, inv: &Invocation) -> Result<String, String>;
 }
 
 /// Brew in one of the two standard places, never from PATH.
@@ -330,25 +364,77 @@ pub fn find_brew(exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     BREW_PLACES.iter().map(PathBuf::from).find(|p| exists(p))
 }
 
+/// True when `exe` lives in this brew's `opt/pikko` or `Cellar/pikko`, so a
+/// developer build or a copy elsewhere never runs brew.
+pub fn installed_by_brew(exe: &Path, brew: &Path) -> bool {
+    let Some(prefix) = brew.parent().and_then(Path::parent) else { return false };
+    exe.starts_with(prefix.join("opt/pikko")) || exe.starts_with(prefix.join("Cellar/pikko"))
+}
+
+/// `brew list --versions pikko`, to confirm what is installed after an upgrade.
+pub fn brew_list_versions(brew: PathBuf) -> Invocation {
+    Invocation {
+        program: brew,
+        args: vec!["list".into(), "--versions".into(), "pikko".into()],
+        set_env: vec![("NONINTERACTIVE".into(), "1".into())],
+        remove_env: vec![],
+        timeout: LIST_TIMEOUT,
+    }
+}
+
+/// Reads `pikko 0.2.0 0.2.1` (brew revisions like `_1` ignored).
+pub fn installed_versions(list_output: &str) -> Vec<Version> {
+    list_output
+        .lines()
+        .filter_map(|l| l.strip_prefix("pikko "))
+        .flat_map(|rest| rest.split_whitespace())
+        .filter_map(|v| Version::parse(v.split('_').next().unwrap_or(v)))
+        .collect()
+}
+
 pub fn brew_upgrade(brew: PathBuf) -> Invocation {
     Invocation {
         program: brew,
         args: vec!["upgrade".into(), FORMULA.into()],
-        set_env: vec![("NONINTERACTIVE".into(), "1".into())],
+        set_env: vec![
+            ("NONINTERACTIVE".into(), "1".into()),
+            // brew refreshes taps only every HOMEBREW_AUTO_UPDATE_SECS (a day
+            // by default), which would often miss a release made minutes ago.
+            ("HOMEBREW_AUTO_UPDATE_SECS".into(), "300".into()),
+        ],
         // Let brew tidy the old version away as it normally does.
         remove_env: vec!["HOMEBREW_NO_INSTALL_CLEANUP".into()],
         timeout: BREW_TIMEOUT,
     }
 }
 
-/// Runs a program, waits up to its timeout, and kills it if it takes longer.
+/// Runs a program in its own process group, waits up to its timeout, and
+/// kills the whole group if it takes longer. It never waits on the output
+/// pipes for more than a short grace period after that.
 pub struct ProcessRunner;
 
+fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
 impl Runner for ProcessRunner {
-    fn run(&self, inv: &Invocation) -> Result<(), String> {
+    fn run(&self, inv: &Invocation) -> Result<String, String> {
+        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(&inv.program);
-        cmd.args(&inv.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        cmd.args(&inv.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
         for k in &inv.remove_env {
             cmd.env_remove(k);
         }
@@ -357,20 +443,19 @@ impl Runner for ProcessRunner {
         }
         let name = inv.program.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut child = cmd.spawn().map_err(|e| format!("couldn't start {name}: {e}"))?;
-        // Read errors on a thread so a chatty program can't fill the pipe and stall.
-        let stderr = child.stderr.take();
-        let reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut s) = stderr {
-                let _ = s.read_to_end(&mut buf);
-            }
-            buf
-        });
+        // Read on threads so a chatty program can't fill a pipe and stall.
+        let out = read_pipe(child.stdout.take());
+        let err = read_pipe(child.stderr.take());
         let end = Instant::now() + inv.timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if Instant::now() >= end => {
+                    // The group id is the child's pid (process_group(0)).
+                    if let Ok(pgid) = i32::try_from(child.id()) {
+                        // SAFETY: killpg only sends a signal to that group.
+                        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -379,17 +464,38 @@ impl Runner for ProcessRunner {
                 Err(e) => return Err(format!("lost track of {name}: {e}")),
             }
         };
-        let err = reader.join().unwrap_or_default();
+        // Something that left the group may still hold a pipe: don't wait for it.
+        let pipes_end = Instant::now() + PIPE_GRACE;
+        let left = || pipes_end.saturating_duration_since(Instant::now());
+        let stdout = out.recv_timeout(left()).unwrap_or_default();
+        let stderr = err.recv_timeout(left()).unwrap_or_default();
         match status {
             None => Err(format!("{name} took too long and was stopped")),
-            Some(s) if s.success() => Ok(()),
+            Some(s) if s.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
             Some(s) => {
-                let text = String::from_utf8_lossy(&err);
+                let text = String::from_utf8_lossy(&stderr);
                 let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
                 let last: String = crate::text::strip_control(last, false).chars().take(300).collect();
                 Err(if last.is_empty() { format!("{name} failed ({s})") } else { format!("{name} failed: {last}") })
             }
         }
+    }
+}
+
+/// Sets a flag for as long as it lives; dropping it (even in a panic or a
+/// cancelled task) clears the flag.
+pub struct Busy(Arc<AtomicBool>);
+
+impl Busy {
+    pub fn set(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, SeqCst);
+        Busy(flag.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, SeqCst);
     }
 }
 
@@ -431,10 +537,7 @@ impl Updater {
                 status.latest = Some(to.clone());
                 match &self.brew {
                     None => CheckOutcome::NoBrew,
-                    Some(brew) => match self.upgrade(brew.clone()).await {
-                        Ok(()) => CheckOutcome::Upgraded { to },
-                        Err(message) => CheckOutcome::UpgradeFailed { to, message },
-                    },
+                    Some(brew) => self.upgrade(brew.clone(), latest).await,
                 }
             }
         };
@@ -444,15 +547,27 @@ impl Updater {
         Some(status)
     }
 
-    async fn upgrade(&self, brew: PathBuf) -> Result<(), String> {
-        self.upgrading.store(true, SeqCst);
+    /// Runs brew upgrade, then confirms with brew list that `target` is now
+    /// installed: brew exits 0 with "already installed" when its copy of the
+    /// tap is behind.
+    async fn upgrade(&self, brew: PathBuf, target: Version) -> CheckOutcome {
+        let _busy = Busy::set(&self.upgrading);
+        let to = target.to_string();
         let runner = self.runner.clone();
-        let inv = brew_upgrade(brew);
-        let result = tokio::task::spawn_blocking(move || runner.run(&inv))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        self.upgrading.store(false, SeqCst);
-        result
+        let result = tokio::task::spawn_blocking(move || {
+            runner.run(&brew_upgrade(brew.clone()))?;
+            runner
+                .run(&brew_list_versions(brew))
+                .map_err(|e| format!("couldn't confirm the new version: {e}"))
+                .map(|out| installed_versions(&out).contains(&target))
+        })
+        .await
+        .unwrap_or_else(|_| Err("the update stopped unexpectedly".into()));
+        match result {
+            Ok(true) => CheckOutcome::Upgraded { to },
+            Ok(false) => CheckOutcome::NotInTapYet { to },
+            Err(message) => CheckOutcome::UpgradeFailed { to, message },
+        }
     }
 
     /// Checks shortly after start and then about every six hours, forever.
@@ -506,8 +621,8 @@ pub fn apt_state(dir: &Path) -> AptState {
     }
 }
 
-/// Off renames the drop-in to `.disabled`; on renames it back (or writes the
-/// standard one if neither exists). dpkg treats a conffile the admin removed
+/// Off renames the drop-in to `.disabled`; on writes the shipped drop-in
+/// (never an old copy) and removes the `.disabled` one. dpkg treats a conffile the admin removed
 /// as a local choice and doesn't bring it back on upgrade, so "off" survives
 /// package upgrades; purge removes both names.
 pub fn apt_set(dir: &Path, on: bool) -> Result<(), AptError> {
@@ -517,20 +632,24 @@ pub fn apt_set(dir: &Path, on: bool) -> Result<(), AptError> {
         if e.kind() == std::io::ErrorKind::PermissionDenied { AptError::NeedsRoot(word) } else { AptError::Io(e) }
     };
     if on {
-        if main.exists() {
-            if disabled.exists() {
-                std::fs::remove_file(&disabled).map_err(map)?;
-            }
-        } else if disabled.exists() {
-            std::fs::rename(&disabled, &main).map_err(map)?;
-        } else {
-            let tmp = dir.join(format!("{APT_DROPIN}.tmp"));
-            std::fs::write(&tmp, APT_DROPIN_CONTENT).map_err(map)?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).map_err(map)?;
-            std::fs::rename(&tmp, &main).map_err(map)?;
-        }
+        // Always the shipped content, so dpkg sees an unmodified conffile.
+        // Written under the .disabled name (which apt ignores) and renamed
+        // into place, so apt never reads half a file.
+        let _ = std::fs::remove_file(&disabled);
+        std::fs::write(&disabled, APT_DROPIN_CONTENT).map_err(map)?;
+        std::fs::set_permissions(&disabled, std::fs::Permissions::from_mode(0o644)).map_err(map)?;
+        std::fs::rename(&disabled, &main).map_err(map)?;
     } else if main.exists() {
         std::fs::rename(&main, &disabled).map_err(map)?;
     }
     Ok(())
+}
+
+/// The value of `APT::Periodic::Unattended-Upgrade` in `apt-config dump`
+/// output: "1" means unattended-upgrades runs daily; "0" or missing means never.
+pub fn unattended_upgrade_period(dump: &str) -> Option<String> {
+    dump.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("APT::Periodic::Unattended-Upgrade ")?;
+        Some(rest.trim().trim_end_matches(';').trim_matches('"').to_string())
+    })
 }
