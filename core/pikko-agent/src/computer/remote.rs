@@ -17,9 +17,12 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use super::action::{ComputerAction, Element, Point, Rect};
 use super::helper::{BarState, Capture, HelperError, HelperEvent, InputHelper, Permission};
-use super::helper_protocol::{GARBLED, MAX_RESPONSE_BYTES, Request, Response};
+use super::helper_protocol::{Envelope, GARBLED, MAX_RESPONSE_BYTES, Request, Response};
 
 const SLOW: &str = "The screen helper took too long to answer.";
+
+/// Held while a helper's socket pair is made and its process spawned.
+static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Starts a helper and hands back this side of its socket pair, plus the
 /// child process if there is one (so it can be stopped).
@@ -69,6 +72,13 @@ impl Launch for ChildLauncher {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
 
+        // macOS has no atomic close-on-exec for socket pairs: std makes the
+        // pair, then marks both ends close-on-exec in a second step. Another
+        // thread spawning a child in between could leak an end into it. This
+        // lock covers pair-making and spawning for every helper launch, so
+        // two launches never race; other spawns in the process don't take it
+        // (documented limit).
+        let _one_launch_at_a_time = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (ours, theirs) = StdStream::pair()?;
         let fd = theirs.as_raw_fd();
         let mut cmd = std::process::Command::new(&self.program);
@@ -118,10 +128,10 @@ impl Conn {
         Ok(Self { reader: BufReader::new(read.take(MAX_RESPONSE_BYTES)), writer, child: None })
     }
 
-    /// One request, one answer line. Any failure here means the pair can't
-    /// be trusted for the next request.
-    async fn exchange(&mut self, req: &Request) -> Result<Response, HelperError> {
-        let mut line = serde_json::to_vec(req).map_err(|_| unexpected())?;
+    /// One request, one answer line carrying the same number. Any failure
+    /// here means the pair can't be trusted for the next request.
+    async fn exchange(&mut self, id: u64, req: &Request) -> Result<Response, HelperError> {
+        let mut line = serde_json::to_vec(&Envelope { id, body: req }).map_err(|_| unexpected())?;
         line.push(b'\n');
         self.writer.write_all(&line).await.map_err(|_| HelperError::Unreachable)?;
         self.reader.get_mut().set_limit(MAX_RESPONSE_BYTES);
@@ -134,7 +144,11 @@ impl Conn {
         if !answer.ends_with(b"\n") {
             return Err(unexpected());
         }
-        serde_json::from_slice(&answer).map_err(|_| unexpected())
+        let answer: Envelope<Response> = serde_json::from_slice(&answer).map_err(|_| unexpected())?;
+        if answer.id != id {
+            return Err(unexpected());
+        }
+        Ok(answer.body)
     }
 }
 
@@ -157,6 +171,7 @@ pub struct RemoteHelper {
     launcher: Box<dyn Launch>,
     timeout: Duration,
     conn: tokio::sync::Mutex<Option<Conn>>,
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 impl RemoteHelper {
@@ -164,7 +179,12 @@ impl RemoteHelper {
     pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(launcher: Box<dyn Launch>) -> Self {
-        Self { launcher, timeout: Self::DEFAULT_TIMEOUT, conn: tokio::sync::Mutex::new(None) }
+        Self {
+            launcher,
+            timeout: Self::DEFAULT_TIMEOUT,
+            conn: tokio::sync::Mutex::new(None),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -172,36 +192,37 @@ impl RemoteHelper {
         self
     }
 
-    /// Sends `req` and keeps the answer `pick` accepts. Any other kind of
-    /// answer means the helper is confused, so it is replaced.
+    /// Sends `req` and keeps the answer `pick` accepts.
+    ///
+    /// The connection is taken out of its slot for the exchange and put back
+    /// only after a complete answer with this request's number and the right
+    /// kind (an error answer counts). If the caller stops waiting part way,
+    /// the connection is dropped with the call, which kills the helper, so a
+    /// late answer can never reach the next call. Any other failure (silent,
+    /// gone, garbled, wrong number or kind) also kills it, and the next call
+    /// starts a fresh one.
     async fn ask<T>(&self, req: &Request, pick: impl FnOnce(Response) -> Option<T>) -> Result<T, HelperError> {
-        let answer = self.call(req).await?;
-        match pick(answer) {
-            Some(v) => Ok(v),
-            None => {
-                *self.conn.lock().await = None;
-                Err(unexpected())
-            }
-        }
-    }
-
-    async fn call(&self, req: &Request) -> Result<Response, HelperError> {
         let mut slot = self.conn.lock().await;
-        if slot.is_none() {
-            *slot = Some(Conn::start(&*self.launcher)?);
-        }
-        let conn = slot.as_mut().expect("just filled");
-        let outcome = tokio::time::timeout(self.timeout, conn.exchange(req))
+        let mut conn = match slot.take() {
+            Some(c) => c,
+            None => Conn::start(&*self.launcher)?,
+        };
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = tokio::time::timeout(self.timeout, conn.exchange(id, req))
             .await
-            .unwrap_or_else(|_| Err(HelperError::Failed(SLOW.into())));
-        match outcome {
-            Ok(Response::Error(e)) => Err(e),
-            Ok(answer) => Ok(answer),
-            Err(e) => {
-                // Silent, gone or garbled: stop it; the next call starts a new one.
-                *slot = None;
+            .unwrap_or_else(|_| Err(HelperError::Failed(SLOW.into())))?;
+        match answer {
+            Response::Error(e) => {
+                *slot = Some(conn);
                 Err(e)
             }
+            other => match pick(other) {
+                Some(v) => {
+                    *slot = Some(conn);
+                    Ok(v)
+                }
+                None => Err(unexpected()),
+            },
         }
     }
 }

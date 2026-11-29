@@ -17,17 +17,18 @@ use objc2_core_foundation::{
     CGSize,
 };
 use objc2_core_graphics::{
-    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowBounds,
-    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha,
+    kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 use pikko_agent::computer::{Element, ElementId, HelperError, NeverShow, Point, Rect};
 
 use crate::logic::{
     NameParts, OUTLINE_CAP, element_id, element_name, hit_target, is_secure, order_for_redaction,
 };
+use crate::logic::{Got, frame_state, got_from_error, node_answered};
 use crate::walk::{
-    AppCtx, AppRead, Budget, ListedWindow, NodeInfo, Tree, hidden_whole_app, hide_unread_windows,
-    hide_whole, read_app, web_switch, windows_to_check,
+    AppCtx, AppRead, Budget, ListedWindow, NodeInfo, Tree, describe_private, embedded_web_framework,
+    hidden_whole_app, hide_unread_windows, hide_whole, read_app, web_switch, windows_to_check,
 };
 
 /// How long one app may take to answer one question.
@@ -53,11 +54,35 @@ fn attr(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     NonNull::new(out.cast_mut()).map(|p| unsafe { CFRetained::from_raw(p) })
 }
 
-/// Several attributes in one round trip; a missing one is None.
-fn attrs(el: &AXUIElement, names: &CFArray<CFString>) -> Option<Vec<Option<CFRetained<CFType>>>> {
+/// One attribute from a multi-attribute read.
+enum Attr {
+    Value(CFRetained<CFType>),
+    Absent,
+    Failed,
+}
+
+impl Attr {
+    fn got(&self) -> Got {
+        match self {
+            Attr::Value(_) => Got::Value,
+            Attr::Absent => Got::Absent,
+            Attr::Failed => Got::Failed,
+        }
+    }
+    fn value(&self) -> Option<CFRetained<CFType>> {
+        match self {
+            Attr::Value(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Several attributes in one round trip. Each comes back as a value, absent
+/// (unsupported or no value) or failed (any other error, N3).
+fn attrs(el: &AXUIElement, names: &CFArray<CFString>) -> Option<Vec<Attr>> {
     let mut out: *const CFArray = std::ptr::null();
     // SAFETY: `out` is a valid place for the answer. Without StopOnError, a
-    // missing attribute comes back as an AXValue holding an error.
+    // missing attribute comes back as an AXValue holding its error.
     let err = unsafe {
         el.copy_multiple_attribute_values(
             names.as_opaque(),
@@ -74,14 +99,29 @@ fn attrs(el: &AXUIElement, names: &CFArray<CFString>) -> Option<Vec<Option<CFRet
     let values: &CFArray<CFType> = unsafe { array.cast_unchecked() };
     Some(
         (0..values.len())
-            .map(|i| values.get(i).filter(|v| !is_ax_error(v)))
+            .map(|i| match values.get(i) {
+                None => Attr::Failed,
+                Some(v) => match ax_error_code(&v) {
+                    Some(code) if got_from_error(code) == Got::Absent => Attr::Absent,
+                    Some(_) => Attr::Failed,
+                    None => Attr::Value(v),
+                },
+            })
             .collect(),
     )
 }
 
-fn is_ax_error(v: &CFType) -> bool {
+/// The AX error a value carries, if it is an error value.
+fn ax_error_code(v: &CFType) -> Option<i32> {
+    let a = v.downcast_ref::<AXValue>()?;
     // SAFETY: AXValueGetType only reads the value's type tag.
-    v.downcast_ref::<AXValue>().is_some_and(|a| unsafe { a.r#type() } == AXValueType::AXError)
+    if unsafe { a.r#type() } != AXValueType::AXError {
+        return None;
+    }
+    let mut code: i32 = 0;
+    // SAFETY: an AXError value holds one 32-bit AXError; `code` is a valid place for it.
+    let ok = unsafe { a.value(AXValueType::AXError, NonNull::from(&mut code).cast()) };
+    Some(if ok { code } else { AXError::Failure.0 })
 }
 
 fn string(v: &Option<CFRetained<CFType>>) -> String {
@@ -169,7 +209,8 @@ fn node_names() -> CFRetained<CFArray<CFString>> {
     CFArray::from_retained_objects(&names)
 }
 
-/// One node's details and children, or None if it didn't answer.
+/// One node's details and children, or None if it didn't answer: no role,
+/// or a failed read of its subrole, children or frame (N3).
 fn read_node(
     el: &AXUIElement,
     names: &CFArray<CFString>,
@@ -179,18 +220,22 @@ fn read_node(
         return None;
     }
     let get = |name: &str| &v[NODE_ATTRS.iter().position(|n| *n == name).expect("listed attribute")];
-    let role = string(get("AXRole"));
-    if role.is_empty() {
-        // Every element has a role; without one it didn't really answer.
+    let frame_got = frame_state(get("AXFrame").got(), get("AXPosition").got(), get("AXSize").got());
+    if !node_answered(get("AXRole").got(), get("AXSubrole").got(), get("AXChildren").got(), frame_got) {
         return None;
     }
-    let subrole = string(get("AXSubrole"));
+    let s = |name: &str| string(&get(name).value());
+    let role = s("AXRole");
+    if role.is_empty() {
+        return None;
+    }
+    let subrole = s("AXSubrole");
     let secure = is_secure(&role, &subrole);
-    let title = string(get("AXTitle"));
+    let title = s("AXTitle");
     // A password box's value is never read into a string at all.
-    let value = if secure { String::new() } else { string(get("AXValue")) };
-    let description = string(get("AXDescription"));
-    let placeholder = string(get("AXPlaceholderValue"));
+    let value = if secure { String::new() } else { s("AXValue") };
+    let description = s("AXDescription");
+    let placeholder = s("AXPlaceholderValue");
     let name = element_name(&NameParts {
         role: &role,
         title: &title,
@@ -199,13 +244,27 @@ fn read_node(
         placeholder: &placeholder,
         secure,
     });
-    let frame = ax_value::<CGRect>(get("AXFrame"), AXValueType::CGRect).map(rect).or_else(|| {
-        let p = ax_value::<CGPoint>(get("AXPosition"), AXValueType::CGPoint)?;
-        let s = ax_value::<CGSize>(get("AXSize"), AXValueType::CGSize)?;
+    let frame = ax_value::<CGRect>(&get("AXFrame").value(), AXValueType::CGRect).map(rect).or_else(|| {
+        let p = ax_value::<CGPoint>(&get("AXPosition").value(), AXValueType::CGPoint)?;
+        let s = ax_value::<CGSize>(&get("AXSize").value(), AXValueType::CGSize)?;
         Some(rect(CGRect { origin: p, size: s }))
     });
-    let info = NodeInfo { role, title, name, secure, frame, enabled: boolean(get("AXEnabled")).unwrap_or(true) };
-    Some((info, children(get("AXChildren"))))
+    let enabled = boolean(&get("AXEnabled").value()).unwrap_or(true);
+    let info = NodeInfo { role, title, name, secure, frame, enabled };
+    Some((info, children(&get("AXChildren").value())))
+}
+
+unsafe extern "C" {
+    /// The window-server number of the window an element is in. Private but
+    /// long-standing; assistive apps rely on it to tie elements to windows.
+    fn _AXUIElementGetWindow(element: &AXUIElement, window: *mut u32) -> i32;
+}
+
+fn window_number_of(el: &AXUIElement) -> Option<u32> {
+    let mut id: u32 = 0;
+    // SAFETY: `el` is a valid element and `id` a valid place for the answer.
+    let err = unsafe { _AXUIElementGetWindow(el, &mut id) };
+    (err == AXError::Success.0 && id != 0).then_some(id)
 }
 
 /// The live accessibility tree, for `walk::read_app`.
@@ -226,6 +285,9 @@ impl Tree for AxTree {
     }
     fn default_button(&mut self, window: &Self::Node) -> Option<Self::Node> {
         attr(window, "AXDefaultButton").and_then(|b| b.downcast::<AXUIElement>().ok())
+    }
+    fn window_number(&mut self, n: &Self::Node) -> Option<u32> {
+        window_number_of(n)
     }
 }
 
@@ -261,8 +323,9 @@ fn on_screen_windows() -> Vec<ListedWindow> {
     // SAFETY: the window list is an array of dictionaries keyed by strings.
     let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
     // SAFETY: these are constant strings exported by CoreGraphics.
-    let (k_pid, k_num, k_layer, k_bounds) =
-        unsafe { (kCGWindowOwnerPID, kCGWindowNumber, kCGWindowLayer, kCGWindowBounds) };
+    let (k_pid, k_num, k_layer, k_bounds, k_owner, k_alpha) = unsafe {
+        (kCGWindowOwnerPID, kCGWindowNumber, kCGWindowLayer, kCGWindowBounds, kCGWindowOwnerName, kCGWindowAlpha)
+    };
     let mut bundles: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
     (0..list.len())
         .filter_map(|i| list.get(i))
@@ -282,23 +345,28 @@ fn on_screen_windows() -> Vec<ListedWindow> {
                 layer: number(&d, k_layer).unwrap_or(0),
                 bounds: rect(r),
                 bundle: bundles.entry(pid).or_insert_with(|| bundle_of(pid)).clone(),
+                owner: d
+                    .get(k_owner)
+                    .and_then(|o| o.downcast_ref::<CFString>().map(|s| s.to_string()))
+                    .unwrap_or_default(),
+                alpha: d.get(k_alpha).and_then(|a| a.downcast_ref::<CFNumber>()?.as_f64()).unwrap_or(1.0),
             })
         })
         .collect()
 }
 
-/// True if the app at `pid` is built on Electron.
-fn is_electron(pid: i32) -> bool {
-    objc2::rc::autoreleasepool(|_| {
+/// True if the app at `pid` embeds Chromium (Electron or CEF).
+fn embeds_chromium(pid: i32) -> bool {
+    let Some(bundle) = objc2::rc::autoreleasepool(|_| {
         objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .and_then(|app| app.bundleURL())
             .and_then(|url| url.path())
-            .is_some_and(|path| {
-                std::path::Path::new(&path.to_string())
-                    .join("Contents/Frameworks/Electron Framework.framework")
-                    .exists()
-            })
-    })
+            .map(|path| std::path::PathBuf::from(path.to_string()))
+    }) else {
+        return false;
+    };
+    let frameworks = bundle.join("Contents/Frameworks");
+    embedded_web_framework(&|name| frameworks.join(name).exists())
 }
 
 /// Reads one app: its windows and menus, plus its status items (for
@@ -313,19 +381,14 @@ fn read_one_app(
     switch_web: bool,
 ) -> AppRead {
     let app = app_element(pid);
-    let strict_web = switch_web
-        && match web_switch(bundle, is_electron(pid)) {
-            Some(enhanced) => {
-                set_true(&app, "AXManualAccessibility");
-                if enhanced {
-                    set_true(&app, "AXEnhancedUserInterface");
-                }
-                true
-            }
-            None => false,
-        };
+    if switch_web && let Some(enhanced) = web_switch(bundle, embeds_chromium(pid)) {
+        set_true(&app, "AXManualAccessibility");
+        if enhanced {
+            set_true(&app, "AXEnhancedUserInterface");
+        }
+    }
     let mut tree = AxTree::new();
-    let ctx = AppCtx { pid, bundle, never_show, screens, max_depth: MAX_DEPTH, strict_web, list: true };
+    let ctx = AppCtx { pid, bundle, never_show, screens, max_depth: MAX_DEPTH, list: true };
     // No answer at all leaves no roots, so every window of the app is hidden.
     let roots = children(&attr(&app, "AXChildren"));
     let mut read = read_app(&mut tree, &roots, &ctx, budget);
@@ -416,26 +479,14 @@ fn describe(
     let pid = pid_of(el)?;
     let bundle = bundle_of(pid);
     let window = chain.iter().find(|e| string(&attr(e, "AXRole")) == "AXWindow");
-    let blank = |window_title: String| Element {
-        id: element_id(pid, &[]),
-        role: "AXWindow".into(),
-        name: String::new(),
-        frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
-        secure: false,
-        enabled: true,
-        app_bundle: bundle.clone(),
-        window_title,
-        default_button: false,
-    };
     // Never-show apps, notification banners and Stage Manager are private:
     // the app is enough for the rules, and nothing inside is read (M4).
-    if hidden_whole_app(&bundle, never_show) {
-        return Some(blank(String::new()));
+    if let Some(private) = describe_private(pid, &bundle, "", never_show) {
+        return Some(private);
     }
     let window_title = window.map(|w| string(&attr(w, "AXTitle"))).unwrap_or_default();
-    let probe = blank(window_title.clone());
-    if never_show.hides(&probe) {
-        return Some(probe);
+    if let Some(private) = describe_private(pid, &bundle, &window_title, never_show) {
+        return Some(private);
     }
     let names = node_names();
     let (n, _) = read_node(el, &names)?;

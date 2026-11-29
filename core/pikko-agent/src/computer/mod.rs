@@ -16,7 +16,7 @@ pub use helper::{
     BarState, Capture, FakeHelper, HelperError, HelperEvent, InputHelper, Permission,
 };
 pub use remote::{ChildLauncher, Launch, RemoteHelper};
-pub use helper_protocol::{Request, Response, serve_connection};
+pub use helper_protocol::{Envelope, Request, Response, serve_connection};
 pub use redact::{must_hide, redact};
 pub use rules::{NeverShow, Verdict, judge};
 pub use session::{

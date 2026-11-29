@@ -26,10 +26,10 @@ fn the_helper_answers_on_fd_3_and_exits_when_the_pair_closes() {
     let mut child = child.expect("a real child");
     ours.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
-    ours.write_all(b"{\"op\":\"events\"}\n").unwrap();
+    ours.write_all(b"{\"id\":41,\"op\":\"events\"}\n").unwrap();
     let mut answer = String::new();
     BufReader::new(ours.try_clone().unwrap()).read_line(&mut answer).unwrap();
-    assert_eq!(answer, "{\"kind\":\"events\",\"value\":[]}\n");
+    assert_eq!(answer, "{\"id\":41,\"kind\":\"events\",\"value\":[]}\n");
 
     drop(ours);
     let status = wait_for_exit(&mut child, Duration::from_secs(5));

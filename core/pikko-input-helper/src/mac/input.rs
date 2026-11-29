@@ -15,7 +15,7 @@ use objc2_core_graphics::{
 };
 use pikko_agent::computer::{Button, HelperError, Point};
 
-use crate::logic::{KeyStroke, drag_path, scroll_lines};
+use crate::logic::{KeyStroke, STOPPED, drag_path, post_until_stopped, scroll_lines};
 
 const CANT_MAKE: &str = "I couldn't make that mouse or keyboard event.";
 const DRAG_STEPS: usize = 12;
@@ -53,12 +53,24 @@ pub fn run(plan: &Plan, stop: &dyn Fn() -> bool) -> Result<(), HelperError> {
         Plan::Type(chunks) => b.type_text(chunks)?,
         Plan::Press(key) => b.press(*key)?,
     }
-    if b.post(stop) { Ok(()) } else { Err(stopped()) }
+    post_until_stopped(&b.groups, stop, &mut post_group)
 }
 
-/// The answer for an action Stop prevented or cut short.
+/// The answer for an action Stop prevented.
 pub fn stopped() -> HelperError {
-    HelperError::Failed("Stopped.".into())
+    HelperError::Failed(STOPPED.into())
+}
+
+/// Posts one group: its events in order, then its pause.
+fn post_group(g: &Group) {
+    let many = g.events.len() > 2;
+    for e in &g.events {
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(e));
+        if many {
+            sleep(Duration::from_millis(12));
+        }
+    }
+    sleep(g.pause);
 }
 
 struct Builder {
@@ -168,25 +180,6 @@ impl Builder {
             CGEvent::set_flags(Some(e), CGEventFlags(key.flags()));
         }
         self.group(vec![down, up], 30)
-    }
-
-    /// Posts every group in order. Stops between groups once `stop()` says
-    /// so; true if every group was posted.
-    fn post(self, stop: &dyn Fn() -> bool) -> bool {
-        for g in self.groups {
-            if stop() {
-                return false;
-            }
-            let many = g.events.len() > 2;
-            for e in &g.events {
-                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(e));
-                if many {
-                    sleep(Duration::from_millis(12));
-                }
-            }
-            sleep(g.pause);
-        }
-        true
     }
 }
 

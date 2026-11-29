@@ -31,6 +31,9 @@ pub trait Tree {
     fn read(&mut self, n: &Self::Node) -> Option<(NodeInfo, Vec<Self::Node>)>;
     /// The button Enter presses in this window, if any.
     fn default_button(&mut self, window: &Self::Node) -> Option<Self::Node>;
+    /// The window server's number for the window this node is drawn in, if
+    /// accessibility can tell.
+    fn window_number(&mut self, n: &Self::Node) -> Option<u32>;
 }
 
 /// How much reading is left for one `elements` call.
@@ -53,9 +56,6 @@ pub struct AppCtx<'a> {
     pub never_show: &'a NeverShow,
     pub screens: &'a [Rect],
     pub max_depth: usize,
-    /// Web content was switched on for this app (R14): a web area with no
-    /// children means it still isn't readable.
-    pub strict_web: bool,
     /// False for trees whose ids can't be hit-tested (the status-item bar):
     /// only password boxes are listed from them.
     pub list: bool,
@@ -67,6 +67,8 @@ pub struct AppCtx<'a> {
 pub struct Surface {
     pub frame: Option<Rect>,
     pub complete: bool,
+    /// The window server's number for it, when accessibility can tell.
+    pub window: Option<u32>,
 }
 
 /// Roles that are drawn in a window of their own.
@@ -89,8 +91,10 @@ pub fn read_app<T: Tree>(tree: &mut T, roots: &[T::Node], ctx: &AppCtx, budget: 
         let mut path = vec![i];
         let (complete, frame) = w.node(root, &mut path, None);
         let (found, surfaces) = (w.found, w.surfaces);
-        out.surfaces.push(Surface { frame, complete });
-        out.surfaces.extend(surfaces);
+        let window = tree.window_number(root);
+        out.surfaces.push(Surface { frame, complete, window });
+        // Nothing inside an unread window counts as read (N2).
+        out.surfaces.extend(surfaces.into_iter().map(|s| Surface { complete: s.complete && complete, ..s }));
         if complete {
             out.elements.extend(found.into_iter().filter(|e| ctx.list || e.secure));
         } else {
@@ -162,7 +166,9 @@ impl<T: Tree> Walker<'_, '_, T> {
         if info.secure && frame.is_none() {
             return (false, None);
         }
-        if self.ctx.strict_web && info.role == "AXWebArea" && kids.is_empty() {
+        // A web area with nothing in it is web content accessibility can't
+        // see (N7): its window is hidden whole, in every app.
+        if info.role == "AXWebArea" && kids.is_empty() {
             return (false, frame);
         }
 
@@ -190,7 +196,8 @@ impl<T: Tree> Walker<'_, '_, T> {
             }
         }
         if path.len() > 1 && SURFACE_ROLES.contains(&info.role.as_str()) {
-            self.surfaces.push(Surface { frame, complete: true });
+            let window = self.tree.window_number(node);
+            self.surfaces.push(Surface { frame, complete: true, window });
         }
         (true, frame)
     }
@@ -203,7 +210,13 @@ pub struct ListedWindow {
     pub number: u32,
     pub layer: i64,
     pub bounds: Rect,
+    /// The owning app's bundle id; empty for programs without one (java,
+    /// Wine, bare binaries), which are read and checked like any other.
     pub bundle: String,
+    /// The owning process's name, as the window server reports it.
+    pub owner: String,
+    /// 0 means fully transparent.
+    pub alpha: f64,
 }
 
 /// What a window hidden because it couldn't be read is called in the list.
@@ -236,15 +249,40 @@ fn close(a: &Rect, b: &Rect) -> bool {
         && (a.height - b.height).abs() <= FRAME_SLACK
 }
 
-/// R12 and I-2: every on-screen window of an app that isn't matched (frame
-/// within `FRAME_SLACK`) by a completely read surface is hidden whole. An
-/// app that didn't answer at all has no surfaces, so all its windows go.
+/// R12, I-2, N2: every on-screen window of an app must be accounted for by
+/// its own completely read surface, or it is hidden whole.
+///
+/// A window is matched by its window-server number when accessibility gave
+/// one (one to one; any incomplete surface with that number hides it).
+/// Windows without a numbered match fall back to frames (within
+/// `FRAME_SLACK`), compared only with surfaces that have no number of this
+/// app's: a frame group passes only if all its surfaces are complete and
+/// there are at least as many as there are windows in the group. An app that
+/// didn't answer has no surfaces, so all its windows go.
 pub fn hide_unread_windows(windows: &[&ListedWindow], surfaces: &[Surface]) -> Vec<Element> {
-    let unread: Vec<&ListedWindow> = windows
-        .iter()
-        .copied()
-        .filter(|w| !surfaces.iter().any(|s| s.complete && s.frame.is_some_and(|f| close(&f, &w.bounds))))
-        .collect();
+    let ours = |n: u32| windows.iter().any(|w| w.number == n);
+    let mut unread: Vec<&ListedWindow> = Vec::new();
+    let mut by_frame: Vec<&ListedWindow> = Vec::new();
+    for w in windows {
+        let numbered: Vec<&Surface> = surfaces.iter().filter(|s| s.window == Some(w.number)).collect();
+        if numbered.is_empty() {
+            by_frame.push(w);
+        } else if numbered.iter().any(|s| !s.complete) {
+            unread.push(w);
+        }
+    }
+    // Surfaces with no number of this app's windows: matched by frame only.
+    let loose: Vec<&Surface> = surfaces.iter().filter(|s| !s.window.is_some_and(ours)).collect();
+    for w in &by_frame {
+        let group_windows = by_frame.iter().filter(|o| close(&o.bounds, &w.bounds)).count();
+        let group: Vec<&&Surface> =
+            loose.iter().filter(|s| s.frame.is_some_and(|f| close(&f, &w.bounds))).collect();
+        let accounted = !group.is_empty() && group.iter().all(|s| s.complete) && group.len() >= group_windows;
+        if !accounted {
+            unread.push(w);
+        }
+    }
+    unread.sort_by_key(|w| windows.iter().position(|o| o.number == w.number));
     hide_whole(&unread, UNANSWERED_NAME)
 }
 
@@ -261,13 +299,18 @@ pub fn hidden_whole_app(bundle: &str, never_show: &NeverShow) -> bool {
 /// The window server's own drawing (menu bar backdrop, cursor) and the login
 /// window's invisible full-screen overlays: not app content.
 pub fn system_chrome(w: &ListedWindow) -> bool {
-    w.bundle.is_empty() || w.bundle == "com.apple.loginwindow"
+    // By name, never by a missing bundle id: plenty of real apps have none (N1).
+    w.owner == WINDOW_SERVER || w.bundle == "com.apple.loginwindow"
 }
 
-/// The windows to account for: every on-screen window at every level
-/// (status items and popovers included), except system chrome and our own.
+/// How the window server names itself in the window list.
+pub const WINDOW_SERVER: &str = "Window Server";
+
+/// The windows to account for: every visible on-screen window at every level
+/// (status items and popovers included), except system chrome, fully
+/// transparent overlays and our own.
 pub fn windows_to_check(all: &[ListedWindow], me: i32) -> Vec<&ListedWindow> {
-    all.iter().filter(|w| w.pid != me && !system_chrome(w)).collect()
+    all.iter().filter(|w| w.pid != me && !system_chrome(w) && w.alpha > 0.0).collect()
 }
 
 /// Chromium-based browsers, whose web content appears only after an
@@ -285,14 +328,45 @@ const CHROMIUM: &[&str] = &[
     "company.thebrowser.Browser",
 ];
 
+/// Frameworks that embed Chromium inside an app.
+const EMBEDDED_CHROMIUM: &[&str] =
+    &["Electron Framework.framework", "Chromium Embedded Framework.framework"];
+
+/// True if the app bundle holds an embedded Chromium; `has` says whether a
+/// framework of that name is in the app's Contents/Frameworks.
+pub fn embedded_web_framework(has: &dyn Fn(&str) -> bool) -> bool {
+    EMBEDDED_CHROMIUM.iter().any(|f| has(f))
+}
+
+/// M4: for never-show apps, notification banners, Stage Manager and
+/// never-show windows, the element a hit-test or focus answers with: the app
+/// and window title only, no names or text. None for anything else.
+pub fn describe_private(pid: i32, bundle: &str, window_title: &str, never_show: &NeverShow) -> Option<Element> {
+    let whole_app = hidden_whole_app(bundle, never_show);
+    let blank = Element {
+        id: element_id(pid, &[]),
+        role: "AXWindow".into(),
+        name: String::new(),
+        frame: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
+        secure: false,
+        enabled: true,
+        app_bundle: bundle.to_string(),
+        // A hidden app's titles are its content (a banner's message); a
+        // never-show window keeps only the title the rules need.
+        window_title: if whole_app { String::new() } else { window_title.to_string() },
+        default_button: false,
+    };
+    (whole_app || never_show.hides(&blank)).then_some(blank)
+}
+
 /// R14: which switches to set before reading: None for ordinary apps;
 /// `Some(true)` for Chromium (AXManualAccessibility and
-/// AXEnhancedUserInterface); `Some(false)` for Electron apps
-/// (AXManualAccessibility only).
-pub fn web_switch(bundle: &str, has_electron_framework: bool) -> Option<bool> {
+/// AXEnhancedUserInterface); `Some(false)` for apps embedding Chromium
+/// (Electron, CEF: AXManualAccessibility only).
+pub fn web_switch(bundle: &str, embeds_chromium: bool) -> Option<bool> {
     if CHROMIUM.iter().any(|c| c.eq_ignore_ascii_case(bundle)) {
         Some(true)
-    } else if has_electron_framework {
+    } else if embeds_chromium {
         Some(false)
     } else {
         None
@@ -310,6 +384,7 @@ mod tests {
         info: Vec<Option<NodeInfo>>,
         kids: Vec<Vec<usize>>,
         default_buttons: Vec<(usize, usize)>,
+        window_ids: Vec<(usize, u32)>,
     }
 
     impl Tree for Fake {
@@ -319,6 +394,9 @@ mod tests {
         }
         fn default_button(&mut self, w: &usize) -> Option<usize> {
             self.default_buttons.iter().find(|(win, _)| win == w).map(|(_, b)| *b)
+        }
+        fn window_number(&mut self, n: &usize) -> Option<u32> {
+            self.window_ids.iter().find(|(node, _)| node == n).map(|(_, id)| *id)
         }
     }
 
@@ -346,7 +424,6 @@ mod tests {
             never_show: ns,
             screens: SCREENS,
             max_depth: 64,
-            strict_web: false,
             list: true,
         }
     }
@@ -367,11 +444,20 @@ mod tests {
             ],
             kids: vec![vec![1, 2, 3], vec![], vec![], vec![4], vec![]],
             default_buttons: vec![(0, 1)],
+            window_ids: vec![],
         }
     }
 
     fn lw(pid: i32, number: u32, layer: i64, bounds: Rect) -> ListedWindow {
-        ListedWindow { pid, number, layer, bounds, bundle: format!("com.example.app{pid}") }
+        ListedWindow {
+            pid,
+            number,
+            layer,
+            bounds,
+            bundle: format!("com.example.app{pid}"),
+            owner: format!("App {pid}"),
+            alpha: 1.0,
+        }
     }
 
     #[test]
@@ -383,7 +469,7 @@ mod tests {
         assert!(read.elements[1].default_button, "Send is the window's default button");
         assert!(read.elements[2].secure);
         assert!(read.elements.iter().all(|e| e.window_title == "Mail" && e.app_bundle == "com.example.app"));
-        assert_eq!(read.surfaces, vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: true }]);
+        assert_eq!(read.surfaces, vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: true, window: None }]);
     }
 
     #[test]
@@ -450,16 +536,11 @@ mod tests {
         let mut t = window_tree();
         t.info[3] = node("AXWebArea", "", r(110.0, 170.0, 200.0, 50.0));
         t.kids[3] = vec![];
-        let mut c = ctx(&ns);
-        c.strict_web = true;
-        assert!(!read_app(&mut t, &[0], &c, &mut plenty()).surfaces[0].complete, "web content still hidden");
+        // Every app, not only the ones whose web content was switched on (N7).
+        assert!(!read_app(&mut t, &[0], &ctx(&ns), &mut plenty()).surfaces[0].complete, "web content unread");
         // With children it reads normally.
         t.kids[3] = vec![4];
-        assert!(read_app(&mut t, &[0], &c, &mut plenty()).surfaces[0].complete);
-        // Apps not switched on (Safari's blank tab) aren't held to this.
-        t.kids[3] = vec![];
-        c.strict_web = false;
-        assert!(read_app(&mut t, &[0], &c, &mut plenty()).surfaces[0].complete);
+        assert!(read_app(&mut t, &[0], &ctx(&ns), &mut plenty()).surfaces[0].complete);
     }
 
     #[test]
@@ -491,10 +572,11 @@ mod tests {
             ],
             kids: vec![vec![1], vec![2], vec![3], vec![]],
             default_buttons: vec![],
+            window_ids: vec![],
         };
         let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
-        assert!(read.surfaces.contains(&Surface { frame: Some(r(10.0, 24.0, 200.0, 300.0)), complete: true }));
-        assert!(read.surfaces.contains(&Surface { frame: Some(r(10.0, 0.0, 40.0, 24.0)), complete: true }));
+        assert!(read.surfaces.contains(&Surface { frame: Some(r(10.0, 24.0, 200.0, 300.0)), complete: true, window: None }));
+        assert!(read.surfaces.contains(&Surface { frame: Some(r(10.0, 0.0, 40.0, 24.0)), complete: true, window: None }));
         let mut c = ctx(&ns);
         c.list = false;
         assert!(read_app(&mut t, &[0], &c, &mut plenty()).elements.is_empty());
@@ -502,7 +584,7 @@ mod tests {
 
     #[test]
     fn unmatched_onscreen_window_hidden() {
-        let read = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: true }];
+        let read = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: true, window: None }];
         let matched = lw(7, 1, 0, r(101.5, 99.0, 400.0, 301.0)); // within the slack
         let stray = lw(7, 2, 0, r(600.0, 100.0, 300.0, 200.0)); // no accessibility window at all
         let hidden = hide_unread_windows(&[&matched, &stray], &read);
@@ -511,10 +593,10 @@ mod tests {
         assert_eq!(hidden[0].frame, stray.bounds);
         assert_eq!(hidden[0].name, UNANSWERED_NAME);
         // An incomplete surface with the same frame doesn't count as a match.
-        let unread = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: false }];
+        let unread = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: false, window: None }];
         assert_eq!(hide_unread_windows(&[&matched], &unread).len(), 1);
         // Nor does a surface without a frame.
-        let no_frame = vec![Surface { frame: None, complete: true }];
+        let no_frame = vec![Surface { frame: None, complete: true, window: None }];
         assert_eq!(hide_unread_windows(&[&matched], &no_frame).len(), 1);
     }
 
@@ -527,14 +609,18 @@ mod tests {
             lw(8, 3, 101, r(850.0, 24.0, 300.0, 400.0)), // the popover it opened
             lw(9, 4, 20, r(0.0, 760.0, 1000.0, 40.0)),   // the Dock
             lw(me, 5, 0, r(0.0, 0.0, 10.0, 10.0)),       // the helper itself
-            ListedWindow { bundle: String::new(), ..lw(1, 6, 24, r(0.0, 0.0, 1000.0, 24.0)) },
+            ListedWindow {
+                bundle: String::new(),
+                owner: "Window Server".into(),
+                ..lw(1, 6, 24, r(0.0, 0.0, 1000.0, 24.0))
+            },
         ];
         let check = windows_to_check(&all, me);
         let numbers: Vec<u32> = check.iter().map(|w| w.number).collect();
         assert_eq!(numbers, [1, 2, 3, 4], "every app and level, not ourselves or system chrome");
         // The status item matched, the popover not: only the popover is hidden.
         let app8: Vec<&ListedWindow> = check.iter().copied().filter(|w| w.pid == 8).collect();
-        let surfaces = vec![Surface { frame: Some(r(900.0, 0.0, 30.0, 24.0)), complete: true }];
+        let surfaces = vec![Surface { frame: Some(r(900.0, 0.0, 30.0, 24.0)), complete: true, window: None }];
         let hidden = hide_unread_windows(&app8, &surfaces);
         assert_eq!(hidden.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![window_id(8, 3)]);
     }
@@ -558,7 +644,7 @@ mod tests {
     #[test]
     fn responsive_apps_windows_are_not_added() {
         let a = lw(10, 1, 0, r(0.0, 0.0, 300.0, 200.0));
-        let surfaces = vec![Surface { frame: Some(a.bounds), complete: true }];
+        let surfaces = vec![Surface { frame: Some(a.bounds), complete: true, window: None }];
         assert!(hide_unread_windows(&[&a], &surfaces).is_empty());
         assert!(hide_unread_windows(&[], &[]).is_empty());
     }
@@ -577,11 +663,105 @@ mod tests {
 
     #[test]
     fn system_chrome_is_the_window_server_and_login_overlays() {
-        let ws = ListedWindow { bundle: String::new(), ..lw(1, 1, 24, r(0.0, 0.0, 1000.0, 24.0)) };
+        let ws = ListedWindow {
+            bundle: String::new(),
+            owner: "Window Server".into(),
+            ..lw(1, 1, 24, r(0.0, 0.0, 1000.0, 24.0))
+        };
         let login = ListedWindow { bundle: "com.apple.loginwindow".into(), ..lw(2, 2, 2001, r(-15000.0, -15000.0, 30000.0, 30000.0)) };
         assert!(system_chrome(&ws));
         assert!(system_chrome(&login));
         assert!(!system_chrome(&lw(3, 3, 25, r(0.0, 0.0, 30.0, 24.0))));
+    }
+
+    #[test]
+    fn bundle_less_app_windows_are_checked() {
+        // java -jar, Mono, Wine and bare binaries have no bundle id.
+        let java = ListedWindow { bundle: String::new(), owner: "java".into(), ..lw(40, 1, 0, r(50.0, 50.0, 600.0, 400.0)) };
+        assert!(!system_chrome(&java), "an empty bundle is not the window server");
+        assert_eq!(windows_to_check(std::slice::from_ref(&java), 99).len(), 1);
+        // If it doesn't answer accessibility, it is hidden like any app.
+        assert_eq!(hide_unread_windows(&[&java], &[]).len(), 1);
+    }
+
+    #[test]
+    fn invisible_windows_need_no_match() {
+        let clear = ListedWindow { alpha: 0.0, ..lw(5, 1, 0, r(0.0, 0.0, 1000.0, 800.0)) };
+        let faint = ListedWindow { alpha: 0.2, ..lw(5, 2, 0, r(0.0, 0.0, 100.0, 80.0)) };
+        let all = [clear, faint];
+        let check = windows_to_check(&all, 99);
+        assert_eq!(check.iter().map(|w| w.number).collect::<Vec<_>>(), [2], "only fully clear windows are skipped");
+    }
+
+    #[test]
+    fn same_frame_windows_need_their_own_read() {
+        let frame = r(0.0, 25.0, 1000.0, 775.0);
+        let (front, back) = (lw(7, 1, 0, frame), lw(7, 2, 0, frame));
+        // By window number: each window answers for itself.
+        let numbered = vec![
+            Surface { frame: Some(frame), complete: false, window: Some(1) },
+            Surface { frame: Some(frame), complete: true, window: Some(2) },
+        ];
+        let hidden = hide_unread_windows(&[&front, &back], &numbered);
+        assert_eq!(hidden.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![window_id(7, 1)]);
+        // By frame: one complete read can't clear two windows...
+        let one = vec![Surface { frame: Some(frame), complete: true, window: None }];
+        assert_eq!(hide_unread_windows(&[&front, &back], &one).len(), 2);
+        // ...and an incomplete read in the group hides the whole group.
+        let mixed = vec![
+            Surface { frame: Some(frame), complete: true, window: None },
+            Surface { frame: Some(frame), complete: false, window: None },
+        ];
+        assert_eq!(hide_unread_windows(&[&front, &back], &mixed).len(), 2);
+        let both = vec![
+            Surface { frame: Some(frame), complete: true, window: None },
+            Surface { frame: Some(frame), complete: true, window: None },
+        ];
+        assert!(hide_unread_windows(&[&front, &back], &both).is_empty());
+        // A number for some other window (the menu bar) falls back to the frame.
+        let foreign = vec![Surface { frame: Some(frame), complete: true, window: Some(555) }];
+        assert!(hide_unread_windows(&[&front], &foreign).is_empty());
+    }
+
+    #[test]
+    fn complete_sheet_does_not_clear_incomplete_parent() {
+        let ns = NeverShow::default();
+        // Window 0 holds a sheet 1 (same frame, fully read) and a text 2 that fails.
+        let frame = r(100.0, 100.0, 400.0, 300.0);
+        let mut t = Fake {
+            info: vec![node("AXWindow", "Doc", frame), node("AXSheet", "", frame), None],
+            kids: vec![vec![1, 2], vec![], vec![]],
+            default_buttons: vec![],
+            window_ids: vec![],
+        };
+        let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
+        assert!(read.surfaces.iter().all(|s| !s.complete), "nothing inside an unread window counts: {:?}", read.surfaces);
+        let w = lw(7, 1, 0, frame);
+        assert_eq!(hide_unread_windows(&[&w], &read.surfaces).len(), 1);
+    }
+
+    #[test]
+    fn private_apps_answer_hit_tests_without_names() {
+        let ns = NeverShow::default();
+        for bundle in ["com.apple.notificationcenterui", "com.1password.1password", "com.apple.WindowManager"] {
+            let e = describe_private(9, bundle, "Message from Sam: the code is 4417", &ns).expect(bundle);
+            assert_eq!(e.name, "", "{bundle}");
+            assert_eq!(e.window_title, "", "{bundle}: no banner or window text");
+            assert_eq!(e.app_bundle, bundle);
+        }
+        // A never-show window in an ordinary app keeps only the title the rules need.
+        let e = describe_private(9, "com.apple.Safari", "Private Browsing", &ns).unwrap();
+        assert_eq!((e.name.as_str(), e.window_title.as_str()), ("", "Private Browsing"));
+        assert!(ns.hides(&e));
+        assert_eq!(describe_private(9, "com.apple.Safari", "Inbox", &ns), None);
+    }
+
+    #[test]
+    fn embedded_chromium_is_spotted_by_framework() {
+        assert!(embedded_web_framework(&|f| f == "Electron Framework.framework"));
+        assert!(embedded_web_framework(&|f| f == "Chromium Embedded Framework.framework"));
+        assert!(!embedded_web_framework(&|_| false));
+        assert_eq!(web_switch("com.spotify.client", true), Some(false));
     }
 
     #[test]

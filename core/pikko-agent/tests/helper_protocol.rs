@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pikko_agent::computer::{
-    BarState, Button, Capture, ChildLauncher, ComputerAction, Dir, Element, ElementId, FakeHelper,
-    HelperError, HelperEvent, InputHelper, Launch, Permission, Point, Rect, RemoteHelper, Request,
-    Response, Target, serve_connection,
+    BarState, Button, Capture, ChildLauncher, ComputerAction, Dir, Element, ElementId, Envelope,
+    FakeHelper, HelperError, HelperEvent, InputHelper, Launch, Permission, Point, Rect, RemoteHelper,
+    Request, Response, Target, serve_connection,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -195,7 +195,7 @@ fn the_helper_is_looked_for_beside_this_program() {
 #[tokio::test]
 async fn the_child_gets_its_end_of_the_pair_as_fd_3() {
     // A stand-in child that answers one request on fd 3, then exits.
-    let script = r#"read line <&3; printf '{"kind":"active","value":true}\n' >&3"#;
+    let script = r#"read line <&3; id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/'); printf '{"id":%s,"kind":"active","value":true}\n' "$id" >&3"#;
     let launcher = ChildLauncher::new("/bin/sh").with_args(["-c", script]);
     let remote = RemoteHelper::new(Box::new(launcher));
     assert_eq!(remote.user_active_since(Instant::now()).await, Ok(true));
@@ -269,14 +269,24 @@ impl Launch for Scripted {
     }
 }
 
-fn answer_each_request_with(mut s: StdStream, line: &[u8]) {
+/// Answers every request with `{"id": <its id>, <body>}`, after `delay`.
+fn answer_each(mut s: StdStream, delay: Duration, body: &dyn Fn(&serde_json::Value) -> String) {
     use std::io::{BufRead, Write};
     let mut r = std::io::BufReader::new(s.try_clone().unwrap());
     let mut req = String::new();
     while r.read_line(&mut req).unwrap_or(0) > 0 {
-        let _ = s.write_all(line);
+        let v: serde_json::Value = serde_json::from_str(&req).unwrap_or_default();
+        std::thread::sleep(delay);
+        let line = format!("{{\"id\":{},{}}}\n", v["id"], body(&v));
+        if s.write_all(line.as_bytes()).is_err() {
+            return;
+        }
         req.clear();
     }
+}
+
+fn answer_each_request_with(s: StdStream, body: &'static str) {
+    answer_each(s, Duration::ZERO, &|_| body.to_string());
 }
 
 #[tokio::test]
@@ -287,7 +297,7 @@ async fn a_helper_that_hangs_up_is_unreachable_then_replaced() {
             if n == 0 {
                 drop(s); // hangs up without answering
             } else {
-                answer_each_request_with(s, b"{\"kind\":\"events\",\"value\":[]}\n");
+                answer_each_request_with(s, r#""kind":"events","value":[]"#);
             }
         },
     });
@@ -298,14 +308,66 @@ async fn a_helper_that_hangs_up_is_unreachable_then_replaced() {
 }
 
 #[tokio::test]
+async fn a_wrong_sequence_number_is_a_broken_helper() {
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |n, mut s| {
+            if n == 0 {
+                // Answers with somebody else's number.
+                use std::io::{BufRead, Write};
+                let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                while r.read_line(&mut line).unwrap_or(0) > 0 {
+                    let _ = s.write_all(b"{\"id\":999999,\"kind\":\"events\",\"value\":[]}\n");
+                    line.clear();
+                }
+            } else {
+                answer_each_request_with(s, r#""kind":"events","value":["pause"]"#);
+            }
+        },
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    assert_eq!(
+        remote.events().await,
+        Err(HelperError::Failed("The screen helper sent something I didn't understand.".into()))
+    );
+    assert_eq!(remote.events().await, Ok(vec![HelperEvent::Pause]));
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cancelled_call_never_leaks_its_answer_to_the_next() {
+    // A slow helper that answers `focused` with one element and `element_at`
+    // with another.
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |_, s| {
+            answer_each(s, Duration::from_millis(300), &|req| {
+                let id = if req["op"] == "focused" { "focused-password-box" } else { "under-the-pointer" };
+                format!(
+                    r#""kind":"element","value":{{"id":"{id}","role":"AXButton","name":"","frame":{{"x":0.0,"y":0.0,"width":1.0,"height":1.0}},"secure":false,"enabled":true,"app_bundle":"a","window_title":"","default_button":false}}"#
+                )
+            })
+        },
+    });
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    // The caller gives up on `focused` while its answer is still coming.
+    assert!(tokio::time::timeout(Duration::from_millis(50), remote.focused()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(400)).await; // the stale answer would be waiting now
+    let at = remote.element_at(Point { x: 1.0, y: 1.0 }).await.unwrap().unwrap();
+    assert_eq!(at.id, ElementId("under-the-pointer".into()), "never the cancelled call's answer");
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2, "the interrupted helper was replaced");
+}
+
+#[tokio::test]
 async fn garbage_or_mismatched_answers_are_refused_and_the_helper_replaced() {
     let launcher = Arc::new(Scripted {
         launches: AtomicUsize::new(0),
         what: |n, s| match n {
-            0 => answer_each_request_with(s, b"{\"kind\":\"nonsense\"}\n"),
+            0 => answer_each_request_with(s, r#""kind":"nonsense""#),
             // A valid answer, but for a different question.
-            1 => answer_each_request_with(s, b"{\"kind\":\"active\",\"value\":true}\n"),
-            _ => answer_each_request_with(s, b"{\"kind\":\"events\",\"value\":[\"stop\"]}\n"),
+            1 => answer_each_request_with(s, r#""kind":"active","value":true"#),
+            _ => answer_each_request_with(s, r#""kind":"events","value":["stop"]"#),
         },
     });
     let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
@@ -336,18 +398,23 @@ async fn the_server_answers_a_bad_line_and_keeps_going() {
     fake.set_user_active(true);
     let mut conn = pair_with_server(fake);
 
-    let bad: Response = serde_json::from_str(&ask(&mut conn, b"not json\n").await).unwrap();
+    let bad: Envelope<Response> = serde_json::from_str(&ask(&mut conn, b"not json\n").await).unwrap();
     assert_eq!(
         bad,
-        Response::Error(HelperError::Failed("The screen helper didn't understand that request.".into()))
+        Envelope {
+            id: 0,
+            body: Response::Error(HelperError::Failed("The screen helper didn't understand that request.".into()))
+        }
     );
-    let unknown: Response =
-        serde_json::from_str(&ask(&mut conn, b"{\"op\":\"format_disk\"}\n").await).unwrap();
-    assert!(matches!(unknown, Response::Error(HelperError::Failed(_))));
-    let good: Response =
-        serde_json::from_str(&ask(&mut conn, b"{\"op\":\"user_active_since\",\"window_ms\":50}\n").await)
-            .unwrap();
-    assert_eq!(good, Response::Active(true));
+    let unknown: Envelope<Response> =
+        serde_json::from_str(&ask(&mut conn, b"{\"id\":4,\"op\":\"format_disk\"}\n").await).unwrap();
+    assert_eq!(unknown.id, 4, "the number is echoed even for a request it can't do");
+    assert!(matches!(unknown.body, Response::Error(HelperError::Failed(_))));
+    let good: Envelope<Response> = serde_json::from_str(
+        &ask(&mut conn, b"{\"id\":5,\"op\":\"user_active_since\",\"window_ms\":50}\n").await,
+    )
+    .unwrap();
+    assert_eq!(good, Envelope { id: 5, body: Response::Active(true) });
 }
 
 #[tokio::test]
@@ -355,14 +422,15 @@ async fn an_oversized_request_is_refused_and_the_connection_closed() {
     let fake = Arc::new(FakeHelper::new());
     let mut conn = pair_with_server(fake.clone());
     let text = "a".repeat(2 * 1024 * 1024);
-    let line = serde_json::to_string(&Request::Perform { action: ComputerAction::Type { text } }).unwrap();
+    let line = serde_json::to_string(&Envelope { id: 1, body: Request::Perform { action: ComputerAction::Type { text } } })
+        .unwrap();
     // The server may hang up before reading everything; that's fine.
     let _ = conn.get_mut().write_all(line.as_bytes()).await;
     let _ = conn.get_mut().write_all(b"\n").await;
     let mut out = String::new();
     let _ = conn.read_line(&mut out).await;
-    let answer: Response = serde_json::from_str(&out).unwrap();
-    assert_eq!(answer, Response::Error(HelperError::Failed("That request was too big.".into())));
+    let answer: Envelope<Response> = serde_json::from_str(&out).unwrap();
+    assert_eq!(answer.body, Response::Error(HelperError::Failed("That request was too big.".into())));
     let mut rest = String::new();
     assert_eq!(conn.read_line(&mut rest).await.unwrap_or(0), 0, "the connection is closed");
     assert!(fake.performed().is_empty(), "nothing was typed");
@@ -379,9 +447,14 @@ fn the_wire_format_is_fixed() {
         },
     };
     assert_eq!(
-        serde_json::to_string(&req).unwrap(),
-        r#"{"op":"perform","action":{"kind":"click","target":{"point":{"x":1.0,"y":2.0}},"button":"left","count":2}}"#
+        serde_json::to_string(&Envelope { id: 7, body: req }).unwrap(),
+        r#"{"id":7,"op":"perform","action":{"kind":"click","target":{"point":{"x":1.0,"y":2.0}},"button":"left","count":2}}"#
     );
+    // Answers carry the request's number, and read back the same.
+    let answer = Envelope { id: 7, body: Response::Element(None) };
+    let text = serde_json::to_string(&answer).unwrap();
+    assert_eq!(text, r#"{"id":7,"kind":"element","value":null}"#);
+    assert_eq!(serde_json::from_str::<Envelope<Response>>(&text).unwrap(), answer);
     assert_eq!(serde_json::to_string(&Request::Screens).unwrap(), r#"{"op":"screens"}"#);
     assert_eq!(
         serde_json::to_string(&Request::OpenSettings { which: Permission::ScreenRecording }).unwrap(),

@@ -47,16 +47,11 @@ fn main() -> std::process::ExitCode {
 /// Reads `~/.config/pikko/never-show.toml` on top of the built-in list.
 #[cfg(target_os = "macos")]
 fn load_never_show() -> Result<pikko_agent::computer::NeverShow, String> {
-    use pikko_agent::computer::NeverShow;
     let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        return Ok(NeverShow::default());
+        return Ok(pikko_agent::computer::NeverShow::default());
     };
     let path = std::path::PathBuf::from(home).join(".config/pikko/never-show.toml");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => NeverShow::from_toml(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NeverShow::default()),
-        Err(_) => Err("I couldn't read the never-show list.".into()),
-    }
+    logic::never_show_from(std::fs::read_to_string(path))
 }
 
 #[cfg(target_os = "macos")]

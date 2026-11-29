@@ -38,6 +38,15 @@ pub enum Request {
     OpenSettings { which: Permission },
 }
 
+/// Every request and answer line carries a number. The answer echoes its
+/// request's number, so an answer can never be taken for a different call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Envelope<T> {
+    pub id: u64,
+    #[serde(flatten)]
+    pub body: T,
+}
+
 /// A screen image on the wire: the PNG travels as base64.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WireCapture {
@@ -102,7 +111,7 @@ pub async fn handle(helper: &dyn InputHelper, req: Request) -> Response {
     answer.unwrap_or_else(Response::Error)
 }
 
-async fn write_line(write: &mut (impl AsyncWriteExt + Unpin), response: &Response) -> bool {
+async fn write_line(write: &mut (impl AsyncWriteExt + Unpin), response: &Envelope<Response>) -> bool {
     let Ok(mut out) = serde_json::to_vec(response) else { return false };
     out.push(b'\n');
     write.write_all(&out).await.is_ok()
@@ -121,13 +130,20 @@ pub async fn serve_connection(helper: &dyn InputHelper, stream: UnixStream) {
             Ok(_) => {}
         }
         if !line.ends_with(b"\n") && reader.get_ref().limit() == 0 {
-            let refused = Response::Error(HelperError::Failed(TOO_BIG.into()));
+            let refused = Envelope { id: 0, body: Response::Error(HelperError::Failed(TOO_BIG.into())) };
             write_line(&mut write, &refused).await;
             return;
         }
-        let response = match serde_json::from_slice::<Request>(line.trim_ascii()) {
-            Ok(req) => handle(helper, req).await,
-            Err(_) => Response::Error(HelperError::Failed(BAD_REQUEST.into())),
+        let response = match serde_json::from_slice::<Envelope<Request>>(line.trim_ascii()) {
+            Ok(req) => Envelope { id: req.id, body: handle(helper, req.body).await },
+            Err(_) => {
+                // Echo the number if the line has one, so the caller can tell.
+                let id = serde_json::from_slice::<serde_json::Value>(line.trim_ascii())
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
+                    .unwrap_or(0);
+                Envelope { id, body: Response::Error(HelperError::Failed(BAD_REQUEST.into())) }
+            }
         };
         if !write_line(&mut write, &response).await {
             return;

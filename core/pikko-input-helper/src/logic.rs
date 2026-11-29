@@ -448,6 +448,80 @@ pub fn app_name_ok(name: &str) -> bool {
         && !n.chars().any(|c| c == '/' || c.is_control())
 }
 
+/// The answer to an action that Stop prevented or cut short (M1).
+pub const STOPPED: &str = "Stopped.";
+
+/// Posts `groups` in order through `post`, checking `stop` before each one.
+/// Each group leaves no key or button down, so stopping between groups is
+/// safe. Anything short of all groups is `Failed("Stopped.")`, so the step
+/// log never records an action that didn't fully happen.
+pub fn post_until_stopped<G>(
+    groups: &[G],
+    stop: &dyn Fn() -> bool,
+    post: &mut dyn FnMut(&G),
+) -> Result<(), HelperError> {
+    for g in groups {
+        if stop() {
+            return Err(HelperError::Failed(STOPPED.into()));
+        }
+        post(g);
+    }
+    Ok(())
+}
+
+// ---- Accessibility answers --------------------------------------------------
+
+/// What one attribute read gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Got {
+    Value,
+    /// The element doesn't have it.
+    Absent,
+    /// The read itself failed: timeout, invalid element, app busy.
+    Failed,
+}
+
+/// N3: only "unsupported" (-25205) and "no value" (-25212) mean the element
+/// lacks the attribute; every other AX error is a failed read.
+pub fn got_from_error(code: i32) -> Got {
+    const UNSUPPORTED: i32 = -25205;
+    const NO_VALUE: i32 = -25212;
+    if code == UNSUPPORTED || code == NO_VALUE { Got::Absent } else { Got::Failed }
+}
+
+/// The frame's state from AXFrame, or AXPosition plus AXSize when AXFrame
+/// is absent.
+pub fn frame_state(frame: Got, position: Got, size: Got) -> Got {
+    match frame {
+        Got::Value | Got::Failed => frame,
+        Got::Absent => match (position, size) {
+            (Got::Failed, _) | (_, Got::Failed) => Got::Failed,
+            (Got::Value, Got::Value) => Got::Value,
+            _ => Got::Absent,
+        },
+    }
+}
+
+/// A node counts as read only if it has a role and none of the attributes
+/// the safety rules rely on (subrole for web password boxes, children,
+/// frame) failed.
+pub fn node_answered(role: Got, subrole: Got, children: Got, frame: Got) -> bool {
+    role == Got::Value && [subrole, children, frame].iter().all(|g| *g != Got::Failed)
+}
+
+// ---- Settings --------------------------------------------------------------
+
+/// The never-show list from the result of reading never-show.toml: missing
+/// file means the built-in list; anything unreadable or malformed is an error,
+/// because guessing could show a hidden app.
+pub fn never_show_from(read: std::io::Result<String>) -> Result<NeverShow, String> {
+    match read {
+        Ok(text) => NeverShow::from_toml(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NeverShow::default()),
+        Err(_) => Err("I couldn't read the never-show list.".into()),
+    }
+}
+
 // ---- Events ----------------------------------------------------------------
 
 /// Stop, pause and resume presses waiting for the daemon.
@@ -880,6 +954,68 @@ mod tests {
         for bad in ["", " ", "/Applications/Safari.app", "../evil", "-n", ".hidden", "a\nb", &"x".repeat(101)] {
             assert!(!app_name_ok(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn stop_before_or_during_an_action_is_reported_not_logged_as_done() {
+        use std::cell::Cell;
+        let groups = ["move", "down+up", "down+up"];
+        // Not stopped: everything is posted.
+        let mut posted = Vec::new();
+        assert_eq!(post_until_stopped(&groups, &|| false, &mut |g| posted.push(*g)), Ok(()));
+        assert_eq!(posted, groups);
+        // Stopped before the action: nothing is posted.
+        let mut posted = Vec::new();
+        assert_eq!(
+            post_until_stopped(&groups, &|| true, &mut |g| posted.push(*g)),
+            Err(HelperError::Failed(STOPPED.into()))
+        );
+        assert!(posted.is_empty());
+        // Stopped part way: whole groups only, then "Stopped."
+        let count = Cell::new(0);
+        let mut posted = Vec::new();
+        let stop = || count.get() >= 2;
+        let r = post_until_stopped(&groups, &stop, &mut |g| {
+            posted.push(*g);
+            count.set(count.get() + 1);
+        });
+        assert_eq!(r, Err(HelperError::Failed(STOPPED.into())));
+        assert_eq!(posted, ["move", "down+up"]);
+    }
+
+    #[test]
+    fn attribute_error_is_not_absence() {
+        assert_eq!(got_from_error(-25205), Got::Absent, "attribute unsupported");
+        assert_eq!(got_from_error(-25212), Got::Absent, "no value");
+        for failed in [-25200, -25201, -25202, -25204, -25211, 0, 7] {
+            assert_eq!(got_from_error(failed), Got::Failed, "{failed}");
+        }
+        use Got::*;
+        assert_eq!(frame_state(Value, Failed, Failed), Value);
+        assert_eq!(frame_state(Failed, Value, Value), Failed);
+        assert_eq!(frame_state(Absent, Value, Value), Value);
+        assert_eq!(frame_state(Absent, Absent, Absent), Absent);
+        assert_eq!(frame_state(Absent, Value, Failed), Failed);
+        assert_eq!(frame_state(Absent, Absent, Value), Absent);
+        assert!(node_answered(Value, Absent, Absent, Absent), "a leaf without subrole or frame");
+        assert!(node_answered(Value, Value, Value, Value));
+        assert!(!node_answered(Absent, Value, Value, Value), "no role");
+        assert!(!node_answered(Failed, Value, Value, Value));
+        assert!(!node_answered(Value, Failed, Value, Value), "a web password box could look ordinary");
+        assert!(!node_answered(Value, Value, Failed, Value), "children unknown, not none");
+        assert!(!node_answered(Value, Value, Value, Failed));
+    }
+
+    #[test]
+    fn the_never_show_file_is_merged_or_refused() {
+        use std::io::{Error, ErrorKind};
+        let missing = never_show_from(Err(Error::from(ErrorKind::NotFound))).unwrap();
+        assert_eq!(missing, NeverShow::default());
+        let merged = never_show_from(Ok("bundle_ids = [\"com.example.vault\"]".into())).unwrap();
+        assert!(merged.bundle_ids.iter().any(|b| b == "com.example.vault"));
+        assert!(merged.bundle_ids.iter().any(|b| b == "com.1password.1password"), "built-ins stay");
+        assert!(never_show_from(Ok("bundle_ids = 3".into())).is_err(), "malformed");
+        assert!(never_show_from(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "unreadable");
     }
 
     #[test]
