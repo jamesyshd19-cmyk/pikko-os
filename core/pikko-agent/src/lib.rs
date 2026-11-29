@@ -1,3 +1,4 @@
+pub mod computer;
 pub mod executor;
 pub mod guard;
 pub mod ipc;
