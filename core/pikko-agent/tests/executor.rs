@@ -472,3 +472,13 @@ async fn a_refusal_after_a_system_snapshot_is_not_rolled_back_automatically() {
     // The snapshot stays in the history so the user can undo it.
     assert!(exec.history()[0].snapshot.is_some());
 }
+
+#[tokio::test]
+async fn expired_requests_do_not_count_as_pending() {
+    let f = fixture();
+    let exec = f.exec.with_approval_ttl(Duration::from_millis(10));
+    exec.submit(call("storage.cleanup"), false).await;
+    assert_eq!(exec.pending_count(), 1);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(exec.pending_count(), 0, "a restart need not wait for an expired approval");
+}

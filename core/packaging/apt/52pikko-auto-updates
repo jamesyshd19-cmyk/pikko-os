@@ -1,0 +1,8 @@
+// Installed by the pikko package: lets unattended-upgrades install Pikko
+// updates from the Pikko apt repository, like Ubuntu's own security fixes.
+// To stop automatic Pikko updates, run: sudo pikko updates off
+// (that renames this file to 52pikko-auto-updates.disabled, which apt ignores
+// and package upgrades leave alone). Turn them back on with: sudo pikko updates on
+Unattended-Upgrade::Origins-Pattern {
+	"origin=Pikko,codename=stable";
+};
