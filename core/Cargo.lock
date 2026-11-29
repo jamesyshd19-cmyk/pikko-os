@@ -1396,6 +1396,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "image",
+ "libc",
  "regex",
  "reqwest",
  "secret-service",
@@ -1439,7 +1440,6 @@ dependencies = [
  "objc2-screen-capture-kit",
  "pikko-agent",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 

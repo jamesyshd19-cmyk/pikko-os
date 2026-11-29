@@ -36,7 +36,9 @@ pub enum Plan {
 }
 
 /// Builds every event for `plan`, then posts them, stopping between groups
-/// once `stop()` says so. Nothing is posted if any event can't be made.
+/// once `stop()` says so. Nothing is posted if any event can't be made. An
+/// action cut short by Stop answers `Failed("Stopped.")`, so the step log
+/// never records something that didn't fully happen.
 pub fn run(plan: &Plan, stop: &dyn Fn() -> bool) -> Result<(), HelperError> {
     let mut b = Builder::new()?;
     match plan {
@@ -51,8 +53,12 @@ pub fn run(plan: &Plan, stop: &dyn Fn() -> bool) -> Result<(), HelperError> {
         Plan::Type(chunks) => b.type_text(chunks)?,
         Plan::Press(key) => b.press(*key)?,
     }
-    b.post(stop);
-    Ok(())
+    if b.post(stop) { Ok(()) } else { Err(stopped()) }
+}
+
+/// The answer for an action Stop prevented or cut short.
+pub fn stopped() -> HelperError {
+    HelperError::Failed("Stopped.".into())
 }
 
 struct Builder {
@@ -164,11 +170,12 @@ impl Builder {
         self.group(vec![down, up], 30)
     }
 
-    /// Posts every group in order. Stops between groups once `stop()` says so.
-    fn post(self, stop: &dyn Fn() -> bool) {
+    /// Posts every group in order. Stops between groups once `stop()` says
+    /// so; true if every group was posted.
+    fn post(self, stop: &dyn Fn() -> bool) -> bool {
         for g in self.groups {
             if stop() {
-                return;
+                return false;
             }
             let many = g.events.len() > 2;
             for e in &g.events {
@@ -179,6 +186,7 @@ impl Builder {
             }
             sleep(g.pause);
         }
+        true
     }
 }
 

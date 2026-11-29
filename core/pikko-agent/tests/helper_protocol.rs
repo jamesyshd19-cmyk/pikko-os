@@ -1,32 +1,55 @@
-//! The helper socket protocol, end to end: RemoteHelper talks to an
-//! in-process server backed by FakeHelper. Nothing real is touched.
+//! The helper protocol, end to end. agentd starts the helper as its own
+//! child and talks over a socket pair; here RemoteHelper talks to an
+//! in-process server backed by FakeHelper, or to small stand-in children.
+//! Nothing real is touched.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::os::unix::net::UnixStream as StdStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pikko_agent::computer::{
-    BarState, Button, Capture, ComputerAction, Dir, Element, ElementId, FakeHelper, HelperError,
-    HelperEvent, InputHelper, Permission, Point, Rect, RemoteHelper, Request, Response, Target,
-    serve_connection,
+    BarState, Button, Capture, ChildLauncher, ComputerAction, Dir, Element, ElementId, FakeHelper,
+    HelperError, HelperEvent, InputHelper, Launch, Permission, Point, Rect, RemoteHelper, Request,
+    Response, Target, serve_connection,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixStream;
 
-/// A short socket path: macOS socket paths must stay under 104 bytes.
-fn short_dir() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("pk").tempdir_in("/tmp").unwrap()
+/// Serves `stream` from FakeHelper on the current runtime.
+fn serve_in_process(fake: Arc<FakeHelper>, stream: StdStream) {
+    tokio::runtime::Handle::current().spawn(async move {
+        stream.set_nonblocking(true).unwrap();
+        let stream = UnixStream::from_std(stream).unwrap();
+        serve_connection(&*fake, stream).await;
+    });
 }
 
-fn serve(fake: Arc<FakeHelper>, path: &PathBuf) -> tokio::task::JoinHandle<()> {
-    let listener = UnixListener::bind(path).unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
-            let fake = fake.clone();
-            tokio::spawn(async move { serve_connection(&*fake, stream).await });
-        }
-    })
+/// A "child" that is FakeHelper running in this process.
+struct InProcess {
+    fake: Arc<FakeHelper>,
+    launches: AtomicUsize,
+}
+
+impl Launch for InProcess {
+    fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let (ours, theirs) = StdStream::pair()?;
+        serve_in_process(self.fake.clone(), theirs);
+        Ok((ours, None))
+    }
+}
+
+fn in_process(fake: Arc<FakeHelper>) -> (RemoteHelper, Arc<InProcess>) {
+    let launcher = Arc::new(InProcess { fake, launches: AtomicUsize::new(0) });
+    (RemoteHelper::new(Box::new(ArcLaunch(launcher.clone()))), launcher)
+}
+
+struct ArcLaunch<T>(Arc<T>);
+impl<T: Launch> Launch for ArcLaunch<T> {
+    fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+        self.0.launch()
+    }
 }
 
 fn el(id: &str, role: &str, name: &str) -> Element {
@@ -47,13 +70,15 @@ fn cap(bytes: &[u8]) -> Capture {
     Capture { png: bytes.to_vec(), origin: Point { x: -1440.0, y: 0.0 }, scale: 2.0 }
 }
 
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
 #[tokio::test]
 async fn every_method_round_trips() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
     let fake = Arc::new(FakeHelper::new());
-    let _server = serve(fake.clone(), &path);
-    let remote = RemoteHelper::new(&path);
+    let (remote, launcher) = in_process(fake.clone());
 
     let screens = vec![
         Rect { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 },
@@ -114,15 +139,14 @@ async fn every_method_round_trips() {
             BarState::Hidden,
         ]
     );
+    // All of that went over one pair: the helper was started once.
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn helper_errors_come_back_unchanged() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
+async fn helper_errors_come_back_unchanged_and_keep_the_helper() {
     let fake = Arc::new(FakeHelper::new());
-    let _server = serve(fake.clone(), &path);
-    let remote = RemoteHelper::new(&path);
+    let (remote, launcher) = in_process(fake.clone());
 
     // Nothing queued: the fake's own Failed text must arrive word for word.
     assert_eq!(
@@ -139,15 +163,12 @@ async fn helper_errors_come_back_unchanged() {
     }
     fake.clear_failure();
     assert_eq!(remote.events().await, Ok(vec![]));
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 1, "an error answer is not a broken helper");
 }
 
 #[tokio::test]
 async fn settings_open_only_through_an_explicit_request() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
-    let fake = Arc::new(FakeHelper::new());
-    let _server = serve(fake, &path);
-    let remote = RemoteHelper::new(&path);
+    let (remote, _) = in_process(Arc::new(FakeHelper::new()));
     // The fake can't open anything; the request still makes the full trip.
     assert_eq!(
         remote.open_settings(Permission::Accessibility).await,
@@ -156,79 +177,143 @@ async fn settings_open_only_through_an_explicit_request() {
 }
 
 #[tokio::test]
-async fn no_helper_running_is_unreachable() {
-    let dir = short_dir();
-    let missing = RemoteHelper::new(dir.path().join("none.sock"));
-    assert_eq!(missing.screens().await, Err(HelperError::Unreachable));
+async fn a_helper_that_cant_start_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = RemoteHelper::new(Box::new(ChildLauncher::new(dir.path().join("no-such-helper"))));
+    assert_eq!(remote.screens().await, Err(HelperError::Unreachable));
+    assert_eq!(remote.events().await, Err(HelperError::Unreachable), "tries again, still unreachable");
+}
 
-    // A socket file left behind with nobody listening.
-    let stale = dir.path().join("stale.sock");
-    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-    assert_eq!(RemoteHelper::new(&stale).events().await, Err(HelperError::Unreachable));
+#[test]
+fn the_helper_is_looked_for_beside_this_program() {
+    let launcher = ChildLauncher::beside_this_program().unwrap();
+    let want = std::env::current_exe().unwrap().parent().unwrap().join("pikko-input-helper");
+    assert_eq!(launcher.program(), want.as_path());
+    assert_eq!(launcher.args(), ["--fd", "3"]);
 }
 
 #[tokio::test]
-async fn a_silent_helper_times_out() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    let _server = tokio::spawn(async move {
-        let mut held = Vec::new();
-        loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
-            held.push(stream); // never answers, never closes
+async fn the_child_gets_its_end_of_the_pair_as_fd_3() {
+    // A stand-in child that answers one request on fd 3, then exits.
+    let script = r#"read line <&3; printf '{"kind":"active","value":true}\n' >&3"#;
+    let launcher = ChildLauncher::new("/bin/sh").with_args(["-c", script]);
+    let remote = RemoteHelper::new(Box::new(launcher));
+    assert_eq!(remote.user_active_since(Instant::now()).await, Ok(true));
+}
+
+/// First launch: a real child that holds its end and never answers. Later
+/// launches: FakeHelper in process.
+struct SilentThenFake {
+    fake: Arc<FakeHelper>,
+    launches: AtomicUsize,
+    silent_pid: Mutex<Option<u32>>,
+    held: Mutex<Vec<StdStream>>,
+}
+
+impl Launch for SilentThenFake {
+    fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+        let n = self.launches.fetch_add(1, Ordering::SeqCst);
+        let (ours, theirs) = StdStream::pair()?;
+        if n == 0 {
+            let child = std::process::Command::new("/bin/sleep").arg("30").spawn()?;
+            *self.silent_pid.lock().unwrap() = Some(child.id());
+            self.held.lock().unwrap().push(theirs); // open but silent
+            Ok((ours, Some(child)))
+        } else {
+            serve_in_process(self.fake.clone(), theirs);
+            Ok((ours, None))
         }
+    }
+}
+
+#[tokio::test]
+async fn a_silent_helper_times_out_is_killed_and_replaced() {
+    let fake = Arc::new(FakeHelper::new());
+    fake.set_screens(vec![Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 }]);
+    let launcher = Arc::new(SilentThenFake {
+        fake,
+        launches: AtomicUsize::new(0),
+        silent_pid: Mutex::new(None),
+        held: Mutex::new(Vec::new()),
     });
-    let remote = RemoteHelper::new(&path).with_timeout(Duration::from_millis(200));
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())))
+        .with_timeout(Duration::from_millis(200));
+
     let started = Instant::now();
     assert_eq!(
         remote.screens().await,
         Err(HelperError::Failed("The screen helper took too long to answer.".into()))
     );
     assert!(started.elapsed() < Duration::from_secs(2));
+    let pid = launcher.silent_pid.lock().unwrap().expect("the silent child was started");
+    assert!(!alive(pid), "the silent helper was killed");
+
+    // The next call starts a fresh helper; nothing is retried by itself.
+    assert_eq!(remote.screens().await.unwrap().len(), 1);
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
+}
+
+/// Each launch hands out a pair whose far end does `what`.
+struct Scripted {
+    launches: AtomicUsize,
+    what: fn(usize, StdStream),
+}
+
+impl Launch for Scripted {
+    fn launch(&self) -> std::io::Result<(StdStream, Option<std::process::Child>)> {
+        let n = self.launches.fetch_add(1, Ordering::SeqCst);
+        let (ours, theirs) = StdStream::pair()?;
+        let what = self.what;
+        std::thread::spawn(move || what(n, theirs));
+        Ok((ours, None))
+    }
+}
+
+fn answer_each_request_with(mut s: StdStream, line: &[u8]) {
+    use std::io::{BufRead, Write};
+    let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+    let mut req = String::new();
+    while r.read_line(&mut req).unwrap_or(0) > 0 {
+        let _ = s.write_all(line);
+        req.clear();
+    }
 }
 
 #[tokio::test]
-async fn a_helper_that_hangs_up_is_unreachable_and_garbage_is_refused() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    let _server = tokio::spawn(async move {
-        let mut n = 0;
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
-            n += 1;
-            if n == 1 {
-                drop(stream); // hangs up without answering
+async fn a_helper_that_hangs_up_is_unreachable_then_replaced() {
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |n, s| {
+            if n == 0 {
+                drop(s); // hangs up without answering
             } else {
-                let _ = stream.write_all(b"{\"kind\":\"nonsense\"}\n").await;
+                answer_each_request_with(s, b"{\"kind\":\"events\",\"value\":[]}\n");
             }
-        }
+        },
     });
-    let remote = RemoteHelper::new(&path);
-    assert_eq!(remote.screens().await, Err(HelperError::Unreachable));
-    assert_eq!(
-        remote.screens().await,
-        Err(HelperError::Failed("The screen helper sent something I didn't understand.".into()))
-    );
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    assert_eq!(remote.events().await, Err(HelperError::Unreachable));
+    assert_eq!(remote.events().await, Ok(vec![]));
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
-async fn a_mismatched_answer_is_refused() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    let _server = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
+async fn garbage_or_mismatched_answers_are_refused_and_the_helper_replaced() {
+    let launcher = Arc::new(Scripted {
+        launches: AtomicUsize::new(0),
+        what: |n, s| match n {
+            0 => answer_each_request_with(s, b"{\"kind\":\"nonsense\"}\n"),
             // A valid answer, but for a different question.
-            let _ = stream.write_all(b"{\"kind\":\"active\",\"value\":true}\n").await;
-        }
+            1 => answer_each_request_with(s, b"{\"kind\":\"active\",\"value\":true}\n"),
+            _ => answer_each_request_with(s, b"{\"kind\":\"events\",\"value\":[\"stop\"]}\n"),
+        },
     });
-    assert_eq!(
-        RemoteHelper::new(&path).elements().await,
-        Err(HelperError::Failed("The screen helper sent something I didn't understand.".into()))
-    );
+    let remote = RemoteHelper::new(Box::new(ArcLaunch(launcher.clone())));
+    let garbled = HelperError::Failed("The screen helper sent something I didn't understand.".into());
+    assert_eq!(remote.events().await, Err(garbled.clone()));
+    assert_eq!(remote.elements().await, Err(garbled));
+    assert_eq!(remote.events().await, Ok(vec![HelperEvent::Stop]));
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 3);
 }
 
 async fn ask(stream: &mut BufReader<UnixStream>, line: &[u8]) -> String {
@@ -238,14 +323,18 @@ async fn ask(stream: &mut BufReader<UnixStream>, line: &[u8]) -> String {
     out
 }
 
+fn pair_with_server(fake: Arc<FakeHelper>) -> BufReader<UnixStream> {
+    let (ours, theirs) = StdStream::pair().unwrap();
+    serve_in_process(fake, theirs);
+    ours.set_nonblocking(true).unwrap();
+    BufReader::new(UnixStream::from_std(ours).unwrap())
+}
+
 #[tokio::test]
 async fn the_server_answers_a_bad_line_and_keeps_going() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
     let fake = Arc::new(FakeHelper::new());
     fake.set_user_active(true);
-    let _server = serve(fake, &path);
-    let mut conn = BufReader::new(UnixStream::connect(&path).await.unwrap());
+    let mut conn = pair_with_server(fake);
 
     let bad: Response = serde_json::from_str(&ask(&mut conn, b"not json\n").await).unwrap();
     assert_eq!(
@@ -263,11 +352,8 @@ async fn the_server_answers_a_bad_line_and_keeps_going() {
 
 #[tokio::test]
 async fn an_oversized_request_is_refused_and_the_connection_closed() {
-    let dir = short_dir();
-    let path = dir.path().join("h.sock");
     let fake = Arc::new(FakeHelper::new());
-    let _server = serve(fake.clone(), &path);
-    let mut conn = BufReader::new(UnixStream::connect(&path).await.unwrap());
+    let mut conn = pair_with_server(fake.clone());
     let text = "a".repeat(2 * 1024 * 1024);
     let line = serde_json::to_string(&Request::Perform { action: ComputerAction::Type { text } }).unwrap();
     // The server may hang up before reading everything; that's fine.
@@ -328,4 +414,13 @@ fn settings_urls_name_the_exact_privacy_pane() {
         Permission::InputMonitoring.settings_url(),
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
     );
+}
+
+#[test]
+fn permission_steps_name_agentd_and_explain_the_terminal() {
+    for p in [Permission::Accessibility, Permission::ScreenRecording] {
+        let steps = p.how_to_turn_on();
+        assert!(steps.contains("turn on agentd (the Pikko service)"), "{steps}");
+        assert!(steps.contains("terminal"), "{steps}");
+    }
 }

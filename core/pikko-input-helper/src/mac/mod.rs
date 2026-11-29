@@ -156,7 +156,7 @@ impl InputHelper for MacHelper {
         let _one_at_a_time = self.acting.lock().await;
         // After Stop, nothing more happens until the daemon has collected it.
         if self.st().events.stop_pending() {
-            return Ok(());
+            return Err(input::stopped());
         }
         if let ComputerAction::OpenApp { name } = a {
             Self::check(Op::OpenApp)?;

@@ -1,7 +1,6 @@
 //! The helper socket's wire format: one JSON request per line, one JSON
 //! response per line, mirroring every `InputHelper` method.
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -135,30 +134,5 @@ pub async fn serve_connection(helper: &dyn InputHelper, stream: UnixStream) {
         }
         // The next request gets its own byte budget.
         reader.get_mut().set_limit(MAX_REQUEST_BYTES + 1);
-    }
-}
-
-/// Sends one request on a fresh connection and reads the one answer line.
-/// An `Error` answer becomes `Err`.
-pub(crate) async fn exchange(path: &Path, req: &Request) -> Result<Response, HelperError> {
-    let garbled = || HelperError::Failed(GARBLED.into());
-    let mut line = serde_json::to_vec(req).map_err(|_| garbled())?;
-    line.push(b'\n');
-    let stream = UnixStream::connect(path).await.map_err(|_| HelperError::Unreachable)?;
-    let (read, mut write) = stream.into_split();
-    write.write_all(&line).await.map_err(|_| HelperError::Unreachable)?;
-    let mut reader = BufReader::new(read.take(MAX_RESPONSE_BYTES));
-    let mut answer = Vec::new();
-    let n = reader.read_until(b'\n', &mut answer).await.map_err(|_| HelperError::Unreachable)?;
-    if n == 0 {
-        // Hung up without answering: it stopped or crashed.
-        return Err(HelperError::Unreachable);
-    }
-    if !answer.ends_with(b"\n") {
-        return Err(garbled());
-    }
-    match serde_json::from_slice::<Response>(&answer).map_err(|_| garbled())? {
-        Response::Error(e) => Err(e),
-        other => Ok(other),
     }
 }

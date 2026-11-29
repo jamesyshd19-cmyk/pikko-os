@@ -1,6 +1,6 @@
 //! `pikko-input-helper --selftest`: reads permission state, screens and the
 //! front app's first elements. It captures nothing, posts no input, opens
-//! nothing and writes no files.
+//! nothing, switches nothing on and writes no files.
 
 use crate::logic::{CaptureFrame, permission_report};
 use crate::mac::{ax, permissions, screen};
@@ -8,11 +8,13 @@ use crate::mac::{ax, permissions, screen};
 pub fn run() -> std::process::ExitCode {
     println!("Pikko input helper self-test. This only reads: nothing is captured, moved, opened or saved.\n");
     let status = permissions();
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "pikko-input-helper".into());
-    print!("{}", permission_report(&status, &exe));
+    print!("{}", permission_report(&status));
 
     let displays = screen::displays();
     println!("\nScreens: {}", displays.len());
+    if displays.is_empty() {
+        println!("  None is awake right now (the display may be asleep or off), so nothing on screen can be listed.");
+    }
     for (i, d) in displays.iter().enumerate() {
         let scale = CaptureFrame::for_display(d.bounds, d.pixel_width).map(|f| f.scale).unwrap_or(1.0);
         println!(
@@ -31,13 +33,22 @@ pub fn run() -> std::process::ExitCode {
         println!("Front app elements: skipped, because Accessibility is switched off.");
         return std::process::ExitCode::SUCCESS;
     }
-    let rects: Vec<_> = displays.iter().map(|d| d.bounds).collect();
-    match ax::frontmost_sample(10, &rects) {
-        Ok((bundle, items)) if items.is_empty() => {
-            let app = if bundle.is_empty() { "an app without a bundle id" } else { &bundle };
-            println!("Front app ({app}): nothing it shows could be read, or it is on the never-show list.");
+    // The person's own never-show list counts here too (M5).
+    let never_show = match crate::load_never_show() {
+        Ok(n) => n,
+        Err(e) => {
+            println!("Front app elements: skipped. {e} Fix ~/.config/pikko/never-show.toml.");
+            return std::process::ExitCode::SUCCESS;
         }
-        Ok((bundle, items)) => {
+    };
+    let rects: Vec<_> = displays.iter().map(|d| d.bounds).collect();
+    match ax::frontmost_sample(10, &rects, &never_show) {
+        Ok((bundle, None)) => println!("Front app ({bundle}): on the never-show list, so not read."),
+        Ok((bundle, Some(items))) if items.is_empty() => {
+            let app = if bundle.is_empty() { "an app without a bundle id" } else { &bundle };
+            println!("Front app ({app}): nothing it shows could be read.");
+        }
+        Ok((bundle, Some(items))) => {
             println!("Front app ({bundle}), first {} elements:", items.len());
             for (role, name) in items {
                 println!("  {role} \"{name}\"");
