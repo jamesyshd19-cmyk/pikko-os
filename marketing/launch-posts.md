@@ -1,5 +1,7 @@
 # Launch posts (drafts)
 
+**On hold.** Don't post these yet. The launch waits until computer control ("use my computer for me", with its hard stops) works through the `pikko` command. Brightness and volume are not a 2026 headline. When it lands, rewrite the "What works today" paragraphs around it, and record a new demo.
+
 Drafts for the first public launch, aimed at developers and open-source people (see the marketing plan: launch to technical people now, build the audience for the full OS in parallel). The founder posts these himself, from his own accounts.
 
 Before posting:
@@ -24,7 +26,7 @@ Link to share: https://pikkoos.github.io (it has the interactive mock-up, the re
 >
 > [One or two sentences, in your own words, on why you started it.]
 >
-> What works today is the core: agentd, a small Rust service, and the `pikko` command, on Ubuntu 26.04 and, as an assistant beside macOS, on Mac. You can say "brightness up", "turn the volume down" or "free up space".
+> What works today is the core: agentd, a small Rust service, and the `pikko` command, on Ubuntu 26.04 and, as an assistant beside macOS, on Mac. Say "free up space" and it shows exactly what it would move, waits for your OK, and `pikko undo` puts it all back.
 >
 > The part I care most about is safety:
 >
@@ -53,7 +55,7 @@ Link to share: https://pikkoos.github.io (it has the interactive mock-up, the re
 > Pikko is an open-source (Apache-2.0) AI core for Linux, with a Mac assistant mode. The idea is that a small local model is enough to run your computer, provided it can't do anything dangerous by accident.
 >
 > How it's set up:
-> - **Fixed patterns first.** "brightness up", "set volume to 30%" and similar never reach a model.
+> - **Fixed patterns first.** Simple requests such as "free up space" or a volume change never reach a model.
 > - **Then a small local model** (llama3.2:3b through Ollama by default; `PIKKO_LOCAL_MODEL` changes it). It can only call typed tools (display, audio, storage), never a shell.
 > - **The cloud is optional:** your own OpenRouter key, capped at $5 a month by default, and off completely with `pikko device-only on`.
 > - **Safety lives outside the model.** Permission tiers decide what just happens, what waits for `pikko approve` and what the AI can never do. Every system change is snapshotted, so `pikko undo` works.
