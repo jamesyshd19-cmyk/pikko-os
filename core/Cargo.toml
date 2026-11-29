@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["pikko-agent", "agentd", "pikko-cli"]
+members = ["pikko-agent", "agentd", "pikko-cli", "pikko-input-helper"]
 
 [workspace.package]
 version = "0.3.0"

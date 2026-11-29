@@ -6,14 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+image = { version = "~0.25", default-features = false, features = ["png"] }
 async-trait = "~0.1"
+base64 = "~0.22"
 libc = "~0.2"
 regex = "~1.13"
 reqwest = { version = "~0.13", default-features = false, features = ["rustls", "json"] }
 serde = { version = "~1.0", features = ["derive"] }
 serde_json = "~1.0"
 thiserror = "~2.0"
-tokio = { version = "~1.54", features = ["rt", "macros", "sync", "time", "fs"] }
+tokio = { version = "~1.54", features = ["rt", "macros", "sync", "time", "fs", "net", "io-util"] }
 toml = "~1.2"
 uuid = { version = "~1.29", features = ["v4", "serde"] }
 
