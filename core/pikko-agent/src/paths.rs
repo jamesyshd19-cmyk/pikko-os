@@ -48,3 +48,24 @@ pub fn default_socket_from(
 pub fn default_socket() -> Result<PathBuf, SocketPathError> {
     default_socket_from(Platform::current(), &|k| std::env::var_os(k))
 }
+
+/// Works out the screen helper's socket: `~/Library/Caches/pikko/input.sock`
+/// on a Mac, beside agentd's. Other systems have no screen helper yet.
+pub fn input_socket_from(
+    platform: Platform,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, SocketPathError> {
+    match platform {
+        Platform::Linux => Err(SocketPathError::NotFound),
+        Platform::Mac => {
+            let home = env("HOME").filter(|v| !v.is_empty()).ok_or(SocketPathError::NotFound)?;
+            let path = PathBuf::from(home).join("Library/Caches/pikko/input.sock");
+            if fits(&path) { Ok(path) } else { Err(SocketPathError::TooLong) }
+        }
+    }
+}
+
+/// The screen helper's socket on this machine.
+pub fn default_input_socket() -> Result<PathBuf, SocketPathError> {
+    input_socket_from(Platform::current(), &|k| std::env::var_os(k))
+}

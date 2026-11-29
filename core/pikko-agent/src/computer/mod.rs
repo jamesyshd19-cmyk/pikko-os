@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod helper;
+pub mod helper_protocol;
 pub mod redact;
 pub mod rules;
 pub mod session;
@@ -11,9 +12,10 @@ pub use action::{
     Button, ComputerAction, Dir, Element, ElementId, Point, Rect, Target, parse_action,
 };
 pub use helper::{
-    BarState, Capture, FakeHelper, HelperError, HelperEvent, InputHelper, Permission,
+    BarState, Capture, FakeHelper, HelperError, HelperEvent, InputHelper, Permission, RemoteHelper,
 };
-pub use redact::redact;
+pub use helper_protocol::{Request, Response, serve_connection};
+pub use redact::{must_hide, redact};
 pub use rules::{NeverShow, Verdict, judge};
 pub use session::{
     Budget, Clock, FakeClock, FakeVisionModel, Limit, Limits, ModelCall, NoBudget, Session,

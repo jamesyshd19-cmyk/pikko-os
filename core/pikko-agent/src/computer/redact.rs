@@ -8,9 +8,11 @@ use super::action::{Element, Rect};
 use super::helper::Capture;
 use super::rules::NeverShow;
 
-pub(crate) const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
+pub const NOTIFICATION_CENTER: &str = "com.apple.notificationcenterui";
 
-fn must_hide(e: &Element, never_show: &NeverShow) -> bool {
+/// True for what is always blacked out: password boxes, never-show windows
+/// and notification banners.
+pub fn must_hide(e: &Element, never_show: &NeverShow) -> bool {
     e.secure
         || e.role == "AXSecureTextField"
         || e.app_bundle.eq_ignore_ascii_case(NOTIFICATION_CENTER)

@@ -58,3 +58,18 @@ fn keychain_round_trip_on_a_throwaway_account() {
     MacKeychainStore::delete(&account);
     assert_eq!(store.get(&account), None);
 }
+
+#[test]
+fn the_mac_screen_helper_socket_sits_beside_the_daemons() {
+    use pikko_agent::paths::input_socket_from;
+    let got = input_socket_from(Platform::Mac, &env(&[("HOME", "/Users/me"), ("TMPDIR", "/var/folders/x/T/")]));
+    assert_eq!(got.unwrap(), PathBuf::from("/Users/me/Library/Caches/pikko/input.sock"));
+    assert_eq!(input_socket_from(Platform::Mac, &env(&[])).unwrap_err(), SocketPathError::NotFound);
+    let home = format!("/Users/{}", "y".repeat(100));
+    assert_eq!(input_socket_from(Platform::Mac, &env(&[("HOME", &home)])).unwrap_err(), SocketPathError::TooLong);
+    // There is no screen helper on Linux yet.
+    assert_eq!(
+        input_socket_from(Platform::Linux, &env(&[("XDG_RUNTIME_DIR", "/run/user/1000")])).unwrap_err(),
+        SocketPathError::NotFound
+    );
+}

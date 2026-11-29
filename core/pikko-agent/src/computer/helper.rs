@@ -5,8 +5,10 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use super::action::{ComputerAction, Element, Point, Rect};
+use super::helper_protocol::{GARBLED, Request, Response, exchange};
 
 /// A screen image. `scale` is pixels per point; a point `p` lands on pixel
 /// `(p - origin) * scale`.
@@ -17,7 +19,8 @@ pub struct Capture {
     pub scale: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Permission {
     Accessibility,
     ScreenRecording,
@@ -25,6 +28,22 @@ pub enum Permission {
 }
 
 impl Permission {
+    /// The System Settings pane for this permission. Opened only when the
+    /// person asks; nothing opens it on its own.
+    pub fn settings_url(&self) -> &'static str {
+        match self {
+            Self::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Self::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            Self::InputMonitoring => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+            }
+        }
+    }
+
     /// What is missing and how to switch it on, in plain words.
     pub fn how_to_turn_on(&self) -> String {
         let (what, pane) = match self {
@@ -43,7 +62,8 @@ impl Permission {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "error", content = "detail", rename_all = "snake_case")]
 pub enum HelperError {
     #[error("Pikko needs a permission to control the screen.")]
     PermissionMissing { which: Permission },
@@ -54,7 +74,8 @@ pub enum HelperError {
 }
 
 /// What the status bar shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "text", rename_all = "snake_case")]
 pub enum BarState {
     Hidden,
     Working,
@@ -63,7 +84,8 @@ pub enum BarState {
 }
 
 /// Things the person did on the status bar or keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HelperEvent {
     Stop,
     Pause,
@@ -74,7 +96,9 @@ pub enum HelperEvent {
 pub trait InputHelper: Send + Sync {
     async fn screens(&self) -> Result<Vec<Rect>, HelperError>;
     async fn capture(&self, window: Option<&str>) -> Result<Capture, HelperError>;
-    /// The front window plus visible windows, at most 400 elements.
+    /// The front window plus visible windows: every element that must be
+    /// hidden (password boxes, never-show and notification windows) first and
+    /// never cut, then at most 400 others (R8).
     async fn elements(&self) -> Result<Vec<Element>, HelperError>;
     async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError>;
     async fn focused(&self) -> Result<Option<Element>, HelperError>;
@@ -83,6 +107,116 @@ pub trait InputHelper: Send + Sync {
     async fn bar(&self, state: BarState) -> Result<(), HelperError>;
     /// Stop, pause and resume requests since the last call.
     async fn events(&self) -> Result<Vec<HelperEvent>, HelperError>;
+    /// Opens the System Settings pane for `which`. Call this only when the
+    /// person asked for it: nothing may open Settings or prompt on its own.
+    async fn open_settings(&self, which: Permission) -> Result<(), HelperError> {
+        let _ = which;
+        Err(HelperError::Failed(CANT_OPEN_SETTINGS.into()))
+    }
+}
+
+const CANT_OPEN_SETTINGS: &str = "I can't open System Settings from here.";
+const SLOW: &str = "The screen helper took too long to answer.";
+
+/// Talks to the helper process over its socket.
+///
+/// Each call opens its own connection, so a call that timed out never leaves
+/// a half-read answer behind for the next one. A helper that isn't running
+/// (no socket, or nobody listening) is `Unreachable`.
+#[derive(Debug, Clone)]
+pub struct RemoteHelper {
+    path: std::path::PathBuf,
+    timeout: std::time::Duration,
+}
+
+impl RemoteHelper {
+    /// The default wait for one answer, connection included.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into(), timeout: Self::DEFAULT_TIMEOUT }
+    }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    async fn call(&self, req: &Request) -> Result<Response, HelperError> {
+        tokio::time::timeout(self.timeout, exchange(&self.path, req))
+            .await
+            .unwrap_or_else(|_| Err(HelperError::Failed(SLOW.into())))
+    }
+}
+
+fn unexpected() -> HelperError {
+    HelperError::Failed(GARBLED.into())
+}
+
+#[async_trait]
+impl InputHelper for RemoteHelper {
+    async fn screens(&self) -> Result<Vec<Rect>, HelperError> {
+        match self.call(&Request::Screens).await? {
+            Response::Screens(s) => Ok(s),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn capture(&self, window: Option<&str>) -> Result<Capture, HelperError> {
+        let req = Request::Capture { window: window.map(str::to_string) };
+        match self.call(&req).await? {
+            Response::Capture(c) => c.into_capture().ok_or_else(unexpected),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn elements(&self) -> Result<Vec<Element>, HelperError> {
+        match self.call(&Request::Elements).await? {
+            Response::Elements(e) => Ok(e),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn element_at(&self, p: Point) -> Result<Option<Element>, HelperError> {
+        match self.call(&Request::ElementAt { at: p }).await? {
+            Response::Element(e) => Ok(e),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn focused(&self) -> Result<Option<Element>, HelperError> {
+        match self.call(&Request::Focused).await? {
+            Response::Element(e) => Ok(e),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn perform(&self, a: &ComputerAction) -> Result<(), HelperError> {
+        match self.call(&Request::Perform { action: a.clone() }).await? {
+            Response::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn user_active_since(&self, t: Instant) -> Result<bool, HelperError> {
+        let window_ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match self.call(&Request::UserActiveSince { window_ms }).await? {
+            Response::Active(a) => Ok(a),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn bar(&self, state: BarState) -> Result<(), HelperError> {
+        match self.call(&Request::Bar { state }).await? {
+            Response::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn events(&self) -> Result<Vec<HelperEvent>, HelperError> {
+        match self.call(&Request::Events).await? {
+            Response::Events(e) => Ok(e),
+            _ => Err(unexpected()),
+        }
+    }
+    async fn open_settings(&self, which: Permission) -> Result<(), HelperError> {
+        match self.call(&Request::OpenSettings { which }).await? {
+            Response::Done => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 #[derive(Default)]
