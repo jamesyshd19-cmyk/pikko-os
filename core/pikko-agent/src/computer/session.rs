@@ -416,7 +416,9 @@ impl Session {
                     // Read the screen again: a dialog may have opened while the model thought.
                     let live = h.elements().await?;
                     let defaults = default_buttons(&live, now_focused.as_ref());
-                    if now_focused.is_none() && defaults.is_empty() {
+                    // A default button that couldn't be read could be anything (O2).
+                    let unknown = default_unknown(&live, now_focused.as_ref());
+                    if unknown || (now_focused.is_none() && defaults.is_empty()) {
                         extra.push(Verdict::AskFirst {
                             preview: format!("I can't tell what pressing {combo} will do."),
                         });
@@ -602,6 +604,20 @@ fn centre(r: &Rect) -> Point {
 
 fn is_button(e: &Element) -> bool {
     e.role.ends_with("Button") || e.role == "AXCheckBox"
+}
+
+/// True if the focused element's window (or, with no focus, any window) has a
+/// default button the helper couldn't read.
+fn default_unknown(elements: &[Element], focused: Option<&Element>) -> bool {
+    match focused {
+        Some(f) => {
+            f.default_button_unknown
+                || elements.iter().any(|e| {
+                    e.default_button_unknown && e.app_bundle == f.app_bundle && e.window_title == f.window_title
+                })
+        }
+        None => elements.iter().any(|e| e.default_button_unknown),
+    }
 }
 
 /// Default buttons in the focused element's window, or every default button

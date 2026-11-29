@@ -16,6 +16,7 @@ fn el(id: &str, bundle: &str, title: &str, secure: bool, frame: Rect) -> Element
         app_bundle: bundle.into(),
         window_title: title.into(),
         default_button: false,
+        default_button_unknown: false,
     }
 }
 

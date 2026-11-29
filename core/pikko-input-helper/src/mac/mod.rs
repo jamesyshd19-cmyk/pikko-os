@@ -38,6 +38,8 @@ const NOT_ON_SCREEN: &str = "That isn't something I do on screen.";
 struct State {
     /// The last element list, so a click by id lands where it was seen.
     last: Vec<Element>,
+    /// The window list as it was when the last picture was taken (I1).
+    seen_at_capture: Vec<crate::walk::ListedWindow>,
     // Read by the session bar, which comes with Task 6.
     #[allow(dead_code)]
     bar: Option<BarState>,
@@ -129,13 +131,24 @@ impl InputHelper for MacHelper {
         // Checked first: without the permission, ScreenCaptureKit would ask the person.
         Self::check(Op::Capture)?;
         let window = window.map(str::to_string);
-        off_thread(move || screen::capture(window.as_deref())).await
+        // The window list just before and just after the picture, so the
+        // next element list accounts for every window the picture can show.
+        let (seen, capture) = off_thread(move || {
+            let mut seen = ax::on_screen_windows();
+            let capture = screen::capture(window.as_deref());
+            seen.extend(ax::on_screen_windows());
+            Ok((seen, capture))
+        })
+        .await?;
+        self.st().seen_at_capture = seen;
+        capture
     }
 
     async fn elements(&self) -> Result<Vec<Element>, HelperError> {
         Self::check(Op::ReadElements)?;
         let never_show = self.never_show.clone();
-        let list = off_thread(move || ax::elements(&never_show, &screen_rects())).await?;
+        let seen = self.st().seen_at_capture.clone();
+        let list = off_thread(move || ax::elements(&never_show, &screen_rects(), &seen)).await?;
         self.st().last = list.clone();
         Ok(list)
     }

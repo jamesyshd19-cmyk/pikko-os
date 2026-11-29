@@ -504,9 +504,15 @@ pub fn frame_state(frame: Got, position: Got, size: Got) -> Got {
 
 /// A node counts as read only if it has a role and none of the attributes
 /// the safety rules rely on (subrole for web password boxes, children,
-/// frame) failed.
-pub fn node_answered(role: Got, subrole: Got, children: Got, frame: Got) -> bool {
-    role == Got::Value && [subrole, children, frame].iter().all(|g| *g != Got::Failed)
+/// frame, and a window's title for the never-show title rule) failed.
+pub fn node_answered(role_name: &str, role: Got, subrole: Got, children: Got, frame: Got, title: Got) -> bool {
+    let title_ok = role_name != "AXWindow" || window_title_known(title);
+    role == Got::Value && title_ok && [subrole, children, frame].iter().all(|g| *g != Got::Failed)
+}
+
+/// Whether a window's title read can be trusted for the never-show rule (I2).
+pub fn window_title_known(title: Got) -> bool {
+    title != Got::Failed
 }
 
 // ---- Settings --------------------------------------------------------------
@@ -845,6 +851,7 @@ mod tests {
             app_bundle: bundle.into(),
             window_title: title.into(),
             default_button: false,
+            default_button_unknown: false,
         }
     }
 
@@ -997,13 +1004,28 @@ mod tests {
         assert_eq!(frame_state(Absent, Absent, Absent), Absent);
         assert_eq!(frame_state(Absent, Value, Failed), Failed);
         assert_eq!(frame_state(Absent, Absent, Value), Absent);
-        assert!(node_answered(Value, Absent, Absent, Absent), "a leaf without subrole or frame");
-        assert!(node_answered(Value, Value, Value, Value));
-        assert!(!node_answered(Absent, Value, Value, Value), "no role");
-        assert!(!node_answered(Failed, Value, Value, Value));
-        assert!(!node_answered(Value, Failed, Value, Value), "a web password box could look ordinary");
-        assert!(!node_answered(Value, Value, Failed, Value), "children unknown, not none");
-        assert!(!node_answered(Value, Value, Value, Failed));
+        let b = "AXButton";
+        assert!(node_answered(b, Value, Absent, Absent, Absent, Absent), "a leaf without subrole or frame");
+        assert!(node_answered(b, Value, Value, Value, Value, Value));
+        assert!(!node_answered(b, Absent, Value, Value, Value, Value), "no role");
+        assert!(!node_answered(b, Failed, Value, Value, Value, Value));
+        assert!(!node_answered(b, Value, Failed, Value, Value, Value), "a web password box could look ordinary");
+        assert!(!node_answered(b, Value, Value, Failed, Value, Value), "children unknown, not none");
+        assert!(!node_answered(b, Value, Value, Value, Failed, Value));
+    }
+
+    #[test]
+    fn window_title_error_hides_window() {
+        use Got::*;
+        // I2: a window whose title can't be read might be a private window.
+        assert!(!node_answered("AXWindow", Value, Absent, Value, Value, Failed));
+        assert!(node_answered("AXWindow", Value, Absent, Value, Value, Absent), "an untitled window is fine");
+        assert!(node_answered("AXWindow", Value, Absent, Value, Value, Value));
+        // Other elements' titles are only names.
+        assert!(node_answered("AXButton", Value, Absent, Value, Value, Failed));
+        // The same check for hit-tests and focus.
+        assert!(!window_title_known(Failed));
+        assert!(window_title_known(Absent) && window_title_known(Value));
     }
 
     #[test]

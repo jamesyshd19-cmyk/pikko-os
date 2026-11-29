@@ -12,6 +12,7 @@ fn el(role: &str, name: &str) -> Element {
         app_bundle: "com.apple.mail".into(),
         window_title: "Inbox".into(),
         default_button: false,
+        default_button_unknown: false,
     }
 }
 

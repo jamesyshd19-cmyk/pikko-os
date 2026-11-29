@@ -43,6 +43,10 @@ pub struct Element {
     pub window_title: String,
     /// True when this is the button Enter would press in its window.
     pub default_button: bool,
+    /// True when this element's window has a default button that couldn't
+    /// be read, so what Enter would press is unknown (O2).
+    #[serde(default)]
+    pub default_button_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

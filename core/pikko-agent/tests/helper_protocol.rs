@@ -63,6 +63,7 @@ fn el(id: &str, role: &str, name: &str) -> Element {
         app_bundle: "com.apple.finder".into(),
         window_title: "Downloads".into(),
         default_button: name == "OK",
+        default_button_unknown: false,
     }
 }
 

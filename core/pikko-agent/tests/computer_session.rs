@@ -26,6 +26,7 @@ fn el(id: &str, role: &str, name: &str, frame: Rect, bundle: &str, title: &str) 
         app_bundle: bundle.into(),
         window_title: title.into(),
         default_button: false,
+        default_button_unknown: false,
     }
 }
 
@@ -576,6 +577,42 @@ async fn enter_with_cancel_focused_still_asks_for_default_delete() {
     let mut s = approved("Tidy my downloads");
     let st = s.step(&r.deps).await;
     assert!(matches!(st, SessionState::WaitingApproval { .. }), "{st:?}");
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn enter_with_unknown_default_button_asks_first() {
+    // The dialog's default button couldn't be read: Return might press Delete.
+    let r = rig();
+    let title = "Delete 5 files?";
+    let mut cancel = el("cancel", "AXButton", "Cancel", rect(60.0, 120.0, 50.0, 20.0), "com.apple.finder", title);
+    cancel.default_button_unknown = true;
+    let mut delete = el("delete", "AXButton", "Delete", rect(120.0, 120.0, 50.0, 20.0), "com.apple.finder", title);
+    delete.default_button_unknown = true;
+    r.helper.push_step(vec![cancel.clone(), delete], cap());
+    r.helper.set_focused(Some(cancel));
+    r.model.push("computer__keyboard__press", json!({ "combo": "enter" }));
+
+    let mut s = approved("Tidy my downloads");
+    let st = s.step(&r.deps).await;
+    let SessionState::WaitingApproval { preview, .. } = st else { panic!("expected a question, got {st:?}") };
+    assert_eq!(preview, "I can't tell what pressing enter will do.");
+    assert!(r.helper.performed().is_empty());
+}
+
+#[tokio::test]
+async fn space_on_a_field_with_unknown_default_button_asks_first() {
+    let r = rig();
+    let title = "Rename";
+    let mut field = el("name", "AXTextField", "Name", rect(10.0, 10.0, 100.0, 20.0), "com.apple.finder", title);
+    field.default_button_unknown = true;
+    r.helper.push_step(vec![field.clone()], cap());
+    r.helper.set_focused(Some(field));
+    r.model.push("computer__keyboard__press", json!({ "combo": "space" }));
+
+    let mut s = approved("Rename the file");
+    let st = s.step(&r.deps).await;
+    assert!(matches!(st, SessionState::WaitingApproval { ref preview, .. } if preview.contains("pressing space")), "{st:?}");
     assert!(r.helper.performed().is_empty());
 }
 

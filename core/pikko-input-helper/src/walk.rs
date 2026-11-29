@@ -29,11 +29,20 @@ pub trait Tree {
     type Node: PartialEq;
     /// The node's details and children, or None if it didn't answer.
     fn read(&mut self, n: &Self::Node) -> Option<(NodeInfo, Vec<Self::Node>)>;
-    /// The button Enter presses in this window, if any.
-    fn default_button(&mut self, window: &Self::Node) -> Option<Self::Node>;
+    /// The button Enter presses in this window.
+    fn default_button(&mut self, window: &Self::Node) -> DefaultButton<Self::Node>;
     /// The window server's number for the window this node is drawn in, if
     /// accessibility can tell.
     fn window_number(&mut self, n: &Self::Node) -> Option<u32>;
+}
+
+/// What a window says about its default button.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefaultButton<N> {
+    /// It has this one, or none (`None`).
+    Known(Option<N>),
+    /// Reading it failed: Enter's effect in this window is unknown (O2).
+    Unknown,
 }
 
 /// How much reading is left for one `elements` call.
@@ -106,7 +115,7 @@ pub fn read_app<T: Tree>(tree: &mut T, roots: &[T::Node], ctx: &AppCtx, budget: 
 
 struct WindowCtx<N> {
     title: String,
-    default_button: Option<N>,
+    default_button: DefaultButton<N>,
 }
 
 struct Walker<'a, 'c, T: Tree> {
@@ -129,6 +138,7 @@ impl<T: Tree> Walker<'_, '_, T> {
             app_bundle: self.ctx.bundle.to_string(),
             window_title: window_title.to_string(),
             default_button,
+            default_button_unknown: false,
         }
     }
 
@@ -175,8 +185,14 @@ impl<T: Tree> Walker<'_, '_, T> {
         let seen = frame.is_some_and(|f| visible(&f, self.ctx.screens));
         if info.secure || (seen && worth_listing(&info.role, &info.name)) {
             let title = window.map(|w| w.title.as_str()).unwrap_or("");
-            let default_button = window.and_then(|w| w.default_button.as_ref()).is_some_and(|b| b == node);
-            let e = self.element(&info, path, title, default_button);
+            let default_button = window
+                .and_then(|w| match &w.default_button {
+                    DefaultButton::Known(b) => b.as_ref(),
+                    DefaultButton::Unknown => None,
+                })
+                .is_some_and(|b| b == node);
+            let unknown = window.is_some_and(|w| matches!(w.default_button, DefaultButton::Unknown));
+            let e = Element { default_button_unknown: unknown, ..self.element(&info, path, title, default_button) };
             self.found.push(e);
         }
         // Children of something wholly off screen are off screen too.
@@ -213,8 +229,8 @@ pub struct ListedWindow {
     /// The owning app's bundle id; empty for programs without one (java,
     /// Wine, bare binaries), which are read and checked like any other.
     pub bundle: String,
-    /// The owning process's name, as the window server reports it.
-    pub owner: String,
+    /// The owning process's executable path ("" if it couldn't be read).
+    pub exe: String,
     /// 0 means fully transparent.
     pub alpha: f64,
 }
@@ -238,6 +254,7 @@ pub fn hide_whole(windows: &[&ListedWindow], name: &str) -> Vec<Element> {
             app_bundle: w.bundle.clone(),
             window_title: String::new(),
             default_button: false,
+            default_button_unknown: false,
         })
         .collect()
 }
@@ -259,7 +276,7 @@ fn close(a: &Rect, b: &Rect) -> bool {
 /// app's: a frame group passes only if all its surfaces are complete and
 /// there are at least as many as there are windows in the group. An app that
 /// didn't answer has no surfaces, so all its windows go.
-pub fn hide_unread_windows(windows: &[&ListedWindow], surfaces: &[Surface]) -> Vec<Element> {
+pub fn hide_unread_windows(windows: &[&ListedWindow], surfaces: &[Surface], on_screen: &[u32]) -> Vec<Element> {
     let ours = |n: u32| windows.iter().any(|w| w.number == n);
     let mut unread: Vec<&ListedWindow> = Vec::new();
     let mut by_frame: Vec<&ListedWindow> = Vec::new();
@@ -271,8 +288,10 @@ pub fn hide_unread_windows(windows: &[&ListedWindow], surfaces: &[Surface]) -> V
             unread.push(w);
         }
     }
-    // Surfaces with no number of this app's windows: matched by frame only.
-    let loose: Vec<&Surface> = surfaces.iter().filter(|s| !s.window.is_some_and(ours)).collect();
+    // Frames are compared only with surfaces whose number is unknown or
+    // belongs to no on-screen window (M2).
+    let loose: Vec<&Surface> =
+        surfaces.iter().filter(|s| !s.window.is_some_and(|n| ours(n) || on_screen.contains(&n))).collect();
     for w in &by_frame {
         let group_windows = by_frame.iter().filter(|o| close(&o.bounds, &w.bounds)).count();
         let group: Vec<&&Surface> =
@@ -299,18 +318,64 @@ pub fn hidden_whole_app(bundle: &str, never_show: &NeverShow) -> bool {
 /// The window server's own drawing (menu bar backdrop, cursor) and the login
 /// window's invisible full-screen overlays: not app content.
 pub fn system_chrome(w: &ListedWindow) -> bool {
-    // By name, never by a missing bundle id: plenty of real apps have none (N1).
-    w.owner == WINDOW_SERVER || w.bundle == "com.apple.loginwindow"
+    // By executable, never by name or a missing bundle id (N1, M1). An owner
+    // whose path can't be read is checked like any app.
+    w.exe == WINDOW_SERVER_EXE || w.exe.starts_with(LOGIN_WINDOW_APP)
 }
 
-/// How the window server names itself in the window list.
-pub const WINDOW_SERVER: &str = "Window Server";
+/// The window server's executable, which owns the menu bar backdrop and
+/// cursor layers.
+pub const WINDOW_SERVER_EXE: &str =
+    "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer";
+/// The login window app, whose invisible overlays cover the screen.
+pub const LOGIN_WINDOW_APP: &str = "/System/Library/CoreServices/loginwindow.app/";
 
-/// The windows to account for: every visible on-screen window at every level
-/// (status items and popovers included), except system chrome, fully
-/// transparent overlays and our own.
+/// Every on-screen window at every level (status items and popovers
+/// included), except system chrome and our own. Transparency is decided in
+/// `reconcile`.
 pub fn windows_to_check(all: &[ListedWindow], me: i32) -> Vec<&ListedWindow> {
-    all.iter().filter(|w| w.pid != me && !system_chrome(w) && w.alpha > 0.0).collect()
+    all.iter().filter(|w| w.pid != me && !system_chrome(w)).collect()
+}
+
+/// What one `elements` call must account for.
+#[derive(Debug, Default, PartialEq)]
+pub struct Accounting {
+    /// Windows that must be matched by a completely read surface.
+    pub must_match: Vec<ListedWindow>,
+    /// Windows hidden whole without reading: never-show, notification and
+    /// Stage Manager windows at any transparency, and windows the last
+    /// picture showed that are now gone or have moved (at their old place).
+    pub hide: Vec<ListedWindow>,
+}
+
+/// I1: reconciles the window list taken at the last capture (`seen`) with
+/// the one taken now. A window visible (alpha > 0) in either list must be
+/// read or hidden; one that left or moved since the picture is also hidden
+/// where the picture shows it. Hidden-whole apps are covered at any alpha.
+pub fn reconcile(seen: &[&ListedWindow], now: &[&ListedWindow], never_show: &NeverShow) -> Accounting {
+    let shown = |w: &ListedWindow| w.alpha > 0.0;
+    let mut acc = Accounting::default();
+    for w in now {
+        if hidden_whole_app(&w.bundle, never_show) {
+            acc.hide.push((*w).clone());
+            continue;
+        }
+        let was_shown = seen.iter().any(|c| c.number == w.number && shown(c));
+        if shown(w) || was_shown {
+            acc.must_match.push((*w).clone());
+        }
+    }
+    for c in seen {
+        let gone_or_moved = match now.iter().find(|w| w.number == c.number) {
+            None => true,
+            Some(w) => !close(&w.bounds, &c.bounds),
+        };
+        let cover = gone_or_moved && (shown(c) || hidden_whole_app(&c.bundle, never_show));
+        if cover && !acc.hide.contains(*c) {
+            acc.hide.push((*c).clone());
+        }
+    }
+    acc
 }
 
 /// Chromium-based browsers, whose web content appears only after an
@@ -355,6 +420,7 @@ pub fn describe_private(pid: i32, bundle: &str, window_title: &str, never_show: 
         // never-show window keeps only the title the rules need.
         window_title: if whole_app { String::new() } else { window_title.to_string() },
         default_button: false,
+        default_button_unknown: false,
     };
     (whole_app || never_show.hides(&blank)).then_some(blank)
 }
@@ -384,6 +450,7 @@ mod tests {
         info: Vec<Option<NodeInfo>>,
         kids: Vec<Vec<usize>>,
         default_buttons: Vec<(usize, usize)>,
+        unknown_defaults: Vec<usize>,
         window_ids: Vec<(usize, u32)>,
     }
 
@@ -392,8 +459,11 @@ mod tests {
         fn read(&mut self, n: &usize) -> Option<(NodeInfo, Vec<usize>)> {
             Some((self.info[*n].clone()?, self.kids[*n].clone()))
         }
-        fn default_button(&mut self, w: &usize) -> Option<usize> {
-            self.default_buttons.iter().find(|(win, _)| win == w).map(|(_, b)| *b)
+        fn default_button(&mut self, w: &usize) -> DefaultButton<usize> {
+            if self.unknown_defaults.contains(w) {
+                return DefaultButton::Unknown;
+            }
+            DefaultButton::Known(self.default_buttons.iter().find(|(win, _)| win == w).map(|(_, b)| *b))
         }
         fn window_number(&mut self, n: &usize) -> Option<u32> {
             self.window_ids.iter().find(|(node, _)| node == n).map(|(_, id)| *id)
@@ -444,6 +514,7 @@ mod tests {
             ],
             kids: vec![vec![1, 2, 3], vec![], vec![], vec![4], vec![]],
             default_buttons: vec![(0, 1)],
+            unknown_defaults: vec![],
             window_ids: vec![],
         }
     }
@@ -455,7 +526,7 @@ mod tests {
             layer,
             bounds,
             bundle: format!("com.example.app{pid}"),
-            owner: format!("App {pid}"),
+            exe: format!("/Applications/App{pid}.app/Contents/MacOS/App{pid}"),
             alpha: 1.0,
         }
     }
@@ -483,7 +554,7 @@ mod tests {
         // Only password boxes survive from an unfinished window; it is hidden whole anyway.
         assert!(read.elements.iter().all(|e| e.secure), "{:?}", read.elements);
         let w = lw(7, 1, 0, r(100.0, 100.0, 400.0, 300.0));
-        let hidden = hide_unread_windows(&[&w], &read.surfaces);
+        let hidden = hide_unread_windows(&[&w], &read.surfaces, &[]);
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].frame, w.bounds);
         assert!(hidden[0].secure);
@@ -572,6 +643,7 @@ mod tests {
             ],
             kids: vec![vec![1], vec![2], vec![3], vec![]],
             default_buttons: vec![],
+            unknown_defaults: vec![],
             window_ids: vec![],
         };
         let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
@@ -587,17 +659,17 @@ mod tests {
         let read = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: true, window: None }];
         let matched = lw(7, 1, 0, r(101.5, 99.0, 400.0, 301.0)); // within the slack
         let stray = lw(7, 2, 0, r(600.0, 100.0, 300.0, 200.0)); // no accessibility window at all
-        let hidden = hide_unread_windows(&[&matched, &stray], &read);
+        let hidden = hide_unread_windows(&[&matched, &stray], &read, &[]);
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].id, window_id(7, 2));
         assert_eq!(hidden[0].frame, stray.bounds);
         assert_eq!(hidden[0].name, UNANSWERED_NAME);
         // An incomplete surface with the same frame doesn't count as a match.
         let unread = vec![Surface { frame: Some(r(100.0, 100.0, 400.0, 300.0)), complete: false, window: None }];
-        assert_eq!(hide_unread_windows(&[&matched], &unread).len(), 1);
+        assert_eq!(hide_unread_windows(&[&matched], &unread, &[]).len(), 1);
         // Nor does a surface without a frame.
         let no_frame = vec![Surface { frame: None, complete: true, window: None }];
-        assert_eq!(hide_unread_windows(&[&matched], &no_frame).len(), 1);
+        assert_eq!(hide_unread_windows(&[&matched], &no_frame, &[]).len(), 1);
     }
 
     #[test]
@@ -611,7 +683,7 @@ mod tests {
             lw(me, 5, 0, r(0.0, 0.0, 10.0, 10.0)),       // the helper itself
             ListedWindow {
                 bundle: String::new(),
-                owner: "Window Server".into(),
+                exe: WINDOW_SERVER_EXE.into(),
                 ..lw(1, 6, 24, r(0.0, 0.0, 1000.0, 24.0))
             },
         ];
@@ -621,7 +693,7 @@ mod tests {
         // The status item matched, the popover not: only the popover is hidden.
         let app8: Vec<&ListedWindow> = check.iter().copied().filter(|w| w.pid == 8).collect();
         let surfaces = vec![Surface { frame: Some(r(900.0, 0.0, 30.0, 24.0)), complete: true, window: None }];
-        let hidden = hide_unread_windows(&app8, &surfaces);
+        let hidden = hide_unread_windows(&app8, &surfaces, &[]);
         assert_eq!(hidden.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![window_id(8, 3)]);
     }
 
@@ -629,7 +701,7 @@ mod tests {
     fn unresponsive_app_windows_are_hidden_whole() {
         let a = lw(10, 1, 0, r(0.0, 0.0, 300.0, 200.0));
         let b = lw(10, 3, 0, r(800.0, 20.0, 300.0, 200.0));
-        let hidden = hide_unread_windows(&[&a, &b], &[]);
+        let hidden = hide_unread_windows(&[&a, &b], &[], &[]);
         assert_eq!(hidden.len(), 2, "both windows of the app that didn't answer");
         for (e, w) in hidden.iter().zip([&a, &b]) {
             assert_eq!(e.id, window_id(w.pid, w.number));
@@ -645,8 +717,8 @@ mod tests {
     fn responsive_apps_windows_are_not_added() {
         let a = lw(10, 1, 0, r(0.0, 0.0, 300.0, 200.0));
         let surfaces = vec![Surface { frame: Some(a.bounds), complete: true, window: None }];
-        assert!(hide_unread_windows(&[&a], &surfaces).is_empty());
-        assert!(hide_unread_windows(&[], &[]).is_empty());
+        assert!(hide_unread_windows(&[&a], &surfaces, &[]).is_empty());
+        assert!(hide_unread_windows(&[], &[], &[]).is_empty());
     }
 
     #[test]
@@ -663,34 +735,122 @@ mod tests {
 
     #[test]
     fn system_chrome_is_the_window_server_and_login_overlays() {
-        let ws = ListedWindow {
-            bundle: String::new(),
-            owner: "Window Server".into(),
-            ..lw(1, 1, 24, r(0.0, 0.0, 1000.0, 24.0))
+        let ws = ListedWindow { bundle: String::new(), exe: WINDOW_SERVER_EXE.into(), ..lw(1, 1, 24, r(0.0, 0.0, 1000.0, 24.0)) };
+        let login = ListedWindow {
+            bundle: "com.apple.loginwindow".into(),
+            exe: "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow".into(),
+            ..lw(2, 2, 2001, r(-15000.0, -15000.0, 30000.0, 30000.0))
         };
-        let login = ListedWindow { bundle: "com.apple.loginwindow".into(), ..lw(2, 2, 2001, r(-15000.0, -15000.0, 30000.0, 30000.0)) };
         assert!(system_chrome(&ws));
         assert!(system_chrome(&login));
         assert!(!system_chrome(&lw(3, 3, 25, r(0.0, 0.0, 30.0, 24.0))));
+        // M1: by executable, never by name or bundle id.
+        let impostor = ListedWindow {
+            bundle: "com.apple.loginwindow".into(),
+            exe: "/Users/me/Downloads/loginwindow".into(),
+            ..lw(4, 4, 0, r(0.0, 0.0, 500.0, 500.0))
+        };
+        assert!(!system_chrome(&impostor), "a program merely calling itself loginwindow");
+        let unknown = ListedWindow { bundle: String::new(), exe: String::new(), ..lw(5, 5, 24, r(0.0, 0.0, 10.0, 10.0)) };
+        assert!(!system_chrome(&unknown), "an unreadable owner is checked, not waved through");
     }
 
     #[test]
     fn bundle_less_app_windows_are_checked() {
         // java -jar, Mono, Wine and bare binaries have no bundle id.
-        let java = ListedWindow { bundle: String::new(), owner: "java".into(), ..lw(40, 1, 0, r(50.0, 50.0, 600.0, 400.0)) };
+        let java = ListedWindow {
+            bundle: String::new(),
+            exe: "/usr/bin/java".into(),
+            ..lw(40, 1, 0, r(50.0, 50.0, 600.0, 400.0))
+        };
         assert!(!system_chrome(&java), "an empty bundle is not the window server");
         assert_eq!(windows_to_check(std::slice::from_ref(&java), 99).len(), 1);
         // If it doesn't answer accessibility, it is hidden like any app.
-        assert_eq!(hide_unread_windows(&[&java], &[]).len(), 1);
+        assert_eq!(hide_unread_windows(&[&java], &[], &[]).len(), 1);
     }
 
     #[test]
     fn invisible_windows_need_no_match() {
+        let ns = NeverShow::default();
         let clear = ListedWindow { alpha: 0.0, ..lw(5, 1, 0, r(0.0, 0.0, 1000.0, 800.0)) };
         let faint = ListedWindow { alpha: 0.2, ..lw(5, 2, 0, r(0.0, 0.0, 100.0, 80.0)) };
-        let all = [clear, faint];
-        let check = windows_to_check(&all, 99);
-        assert_eq!(check.iter().map(|w| w.number).collect::<Vec<_>>(), [2], "only fully clear windows are skipped");
+        let acc = reconcile(&[], &[&clear, &faint], &ns);
+        assert_eq!(acc.must_match.iter().map(|w| w.number).collect::<Vec<_>>(), [2], "only fully clear windows are skipped");
+        assert!(acc.hide.is_empty());
+    }
+
+    #[test]
+    fn fading_never_show_window_stays_hidden() {
+        let ns = NeverShow::default();
+        let vault = ListedWindow {
+            alpha: 0.0,
+            bundle: "com.1password.1password".into(),
+            ..lw(6, 1, 0, r(0.0, 0.0, 600.0, 400.0))
+        };
+        let banner = ListedWindow {
+            alpha: 0.0,
+            bundle: "com.apple.notificationcenterui".into(),
+            ..lw(7, 2, 23, r(700.0, 40.0, 300.0, 80.0))
+        };
+        let acc = reconcile(&[], &[&vault, &banner], &ns);
+        assert_eq!(acc.hide.iter().map(|w| w.number).collect::<Vec<_>>(), [1, 2], "covered at any alpha");
+        assert!(acc.must_match.is_empty(), "never read");
+        // An ordinary window that was visible in the picture but has faded to
+        // alpha 0 by the listing must still be read or hidden.
+        let at_capture = lw(8, 3, 0, r(100.0, 100.0, 300.0, 200.0));
+        let faded = ListedWindow { alpha: 0.0, ..at_capture.clone() };
+        let acc = reconcile(&[&at_capture], &[&faded], &ns);
+        assert_eq!(acc.must_match.iter().map(|w| w.number).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn window_visible_at_capture_is_hidden_if_gone_at_listing() {
+        let ns = NeverShow::default();
+        let stays = lw(8, 1, 0, r(0.0, 0.0, 300.0, 200.0));
+        let closed = lw(8, 2, 0, r(400.0, 0.0, 300.0, 200.0));
+        let moved_then = lw(9, 3, 0, r(0.0, 300.0, 300.0, 200.0));
+        let moved_now = ListedWindow { bounds: r(500.0, 300.0, 300.0, 200.0), ..moved_then.clone() };
+        let opened = lw(9, 4, 0, r(800.0, 0.0, 100.0, 100.0));
+        let clear_then = ListedWindow { alpha: 0.0, ..lw(9, 5, 0, r(0.0, 600.0, 50.0, 50.0)) };
+        let acc = reconcile(&[&stays, &closed, &moved_then, &clear_then], &[&stays, &moved_now, &opened], &ns);
+        let numbers = |v: &[ListedWindow]| v.iter().map(|w| w.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&acc.must_match), [1, 3, 4]);
+        // The closed window is hidden where the picture showed it; the moved
+        // one is read where it is now and hidden where it was.
+        assert_eq!(acc.hide, vec![closed.clone(), moved_then.clone()]);
+        // A never-show window that closed since the picture is still covered.
+        let vault = ListedWindow { bundle: "com.1password.1password".into(), ..lw(6, 9, 0, r(0.0, 0.0, 600.0, 400.0)) };
+        let acc = reconcile(&[&vault], &[], &ns);
+        assert_eq!(acc.hide, vec![vault]);
+    }
+
+    #[test]
+    fn default_button_error_is_unknown_not_none() {
+        let ns = NeverShow::default();
+        let mut t = window_tree();
+        t.default_buttons.clear();
+        t.unknown_defaults = vec![0];
+        let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
+        assert!(!read.elements.is_empty());
+        for e in &read.elements {
+            assert!(!e.default_button, "{}: nothing is claimed as the default", e.id.0);
+            assert!(e.default_button_unknown, "{}: but Enter's effect is unknown", e.id.0);
+        }
+        // A window that answered "no default button" is not unknown.
+        t.unknown_defaults.clear();
+        let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
+        assert!(read.elements.iter().all(|e| !e.default_button_unknown && !e.default_button));
+    }
+
+    #[test]
+    fn foreign_numbered_surface_is_not_a_frame_match() {
+        let frame = r(0.0, 25.0, 800.0, 600.0);
+        let w = lw(7, 1, 0, frame);
+        // A read surface numbered as some other window that is on screen.
+        let theirs = vec![Surface { frame: Some(frame), complete: true, window: Some(42) }];
+        assert_eq!(hide_unread_windows(&[&w], &theirs, &[1, 42]).len(), 1, "another window's read can't clear this one");
+        // A number that is on no screen (the menu bar's) can still match by frame.
+        assert!(hide_unread_windows(&[&w], &theirs, &[1]).is_empty());
     }
 
     #[test]
@@ -702,25 +862,25 @@ mod tests {
             Surface { frame: Some(frame), complete: false, window: Some(1) },
             Surface { frame: Some(frame), complete: true, window: Some(2) },
         ];
-        let hidden = hide_unread_windows(&[&front, &back], &numbered);
+        let hidden = hide_unread_windows(&[&front, &back], &numbered, &[]);
         assert_eq!(hidden.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec![window_id(7, 1)]);
         // By frame: one complete read can't clear two windows...
         let one = vec![Surface { frame: Some(frame), complete: true, window: None }];
-        assert_eq!(hide_unread_windows(&[&front, &back], &one).len(), 2);
+        assert_eq!(hide_unread_windows(&[&front, &back], &one, &[]).len(), 2);
         // ...and an incomplete read in the group hides the whole group.
         let mixed = vec![
             Surface { frame: Some(frame), complete: true, window: None },
             Surface { frame: Some(frame), complete: false, window: None },
         ];
-        assert_eq!(hide_unread_windows(&[&front, &back], &mixed).len(), 2);
+        assert_eq!(hide_unread_windows(&[&front, &back], &mixed, &[]).len(), 2);
         let both = vec![
             Surface { frame: Some(frame), complete: true, window: None },
             Surface { frame: Some(frame), complete: true, window: None },
         ];
-        assert!(hide_unread_windows(&[&front, &back], &both).is_empty());
+        assert!(hide_unread_windows(&[&front, &back], &both, &[]).is_empty());
         // A number for some other window (the menu bar) falls back to the frame.
         let foreign = vec![Surface { frame: Some(frame), complete: true, window: Some(555) }];
-        assert!(hide_unread_windows(&[&front], &foreign).is_empty());
+        assert!(hide_unread_windows(&[&front], &foreign, &[]).is_empty());
     }
 
     #[test]
@@ -732,12 +892,13 @@ mod tests {
             info: vec![node("AXWindow", "Doc", frame), node("AXSheet", "", frame), None],
             kids: vec![vec![1, 2], vec![], vec![]],
             default_buttons: vec![],
+            unknown_defaults: vec![],
             window_ids: vec![],
         };
         let read = read_app(&mut t, &[0], &ctx(&ns), &mut plenty());
         assert!(read.surfaces.iter().all(|s| !s.complete), "nothing inside an unread window counts: {:?}", read.surfaces);
         let w = lw(7, 1, 0, frame);
-        assert_eq!(hide_unread_windows(&[&w], &read.surfaces).len(), 1);
+        assert_eq!(hide_unread_windows(&[&w], &read.surfaces, &[]).len(), 1);
     }
 
     #[test]
