@@ -81,6 +81,10 @@ struct State {
 }
 
 /// Scripted helper: nothing real is touched.
+///
+/// One step cursor serves `capture`, `elements`, `element_at` and `focused`,
+/// so they always describe the same moment. The cursor moves only when a test
+/// calls `advance`; `perform` does not move it. Past the last step it stays.
 #[derive(Default)]
 pub struct FakeHelper {
     s: Mutex<State>,
@@ -96,15 +100,20 @@ impl FakeHelper {
     pub fn set_screens(&self, screens: Vec<Rect>) {
         self.st().screens = screens;
     }
-    /// Queues one step's element tree and image. Each `elements` call moves
-    /// to the next queued step; the last one repeats. `capture` shows the
-    /// current step.
+    /// Queues one step's element tree and image.
     pub fn push_step(&self, elements: Vec<Element>, capture: Capture) {
         let mut s = self.st();
         if s.current.is_none() {
             s.current = Some((elements, capture));
         } else {
             s.steps.push_back((elements, capture));
+        }
+    }
+    /// Moves every read to the next queued step (the last step repeats).
+    pub fn advance(&self) {
+        let mut s = self.st();
+        if let Some(next) = s.steps.pop_front() {
+            s.current = Some(next);
         }
     }
     pub fn set_element_at(&self, e: Option<Element>) {
@@ -157,12 +166,7 @@ impl InputHelper for FakeHelper {
     }
     async fn elements(&self) -> Result<Vec<Element>, HelperError> {
         self.check()?;
-        let mut s = self.st();
-        let shown = s.current.as_ref().map(|(e, _)| e.clone()).unwrap_or_default();
-        if let Some(next) = s.steps.pop_front() {
-            s.current = Some(next);
-        }
-        Ok(shown)
+        Ok(self.st().current.as_ref().map(|(e, _)| e.clone()).unwrap_or_default())
     }
     async fn element_at(&self, _p: Point) -> Result<Option<Element>, HelperError> {
         self.check()?;

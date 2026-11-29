@@ -123,3 +123,51 @@ async fn fake_helper_scripts_and_records() {
     assert!(matches!(fake.screens().await, Err(HelperError::PermissionMissing { .. })));
     assert_eq!(fake.performed().len(), 1);
 }
+
+#[tokio::test]
+async fn fake_helper_elements_and_capture_share_one_step() {
+    let a = el("a", "com.apple.mail", "A", false, rect(0.0, 0.0, 5.0, 5.0));
+    let b = el("b", "com.apple.mail", "B", false, rect(0.0, 0.0, 5.0, 5.0));
+    let c1 = capture(2, 2, Point { x: 0.0, y: 0.0 }, 1.0);
+    let c2 = capture(3, 3, Point { x: 0.0, y: 0.0 }, 1.0);
+    let fake = FakeHelper::new();
+    fake.push_step(vec![a.clone()], c1.clone());
+    fake.push_step(vec![b.clone()], c2.clone());
+
+    // Either order gives the same step, any number of times.
+    assert_eq!(fake.elements().await.unwrap(), vec![a.clone()]);
+    assert_eq!(fake.capture(None).await.unwrap().png, c1.png);
+    assert_eq!(fake.capture(None).await.unwrap().png, c1.png);
+    assert_eq!(fake.elements().await.unwrap(), vec![a]);
+
+    fake.advance();
+    assert_eq!(fake.capture(None).await.unwrap().png, c2.png);
+    assert_eq!(fake.elements().await.unwrap(), vec![b.clone()]);
+    fake.advance(); // past the last step: it repeats
+    assert_eq!(fake.elements().await.unwrap(), vec![b]);
+    assert_eq!(fake.capture(None).await.unwrap().png, c2.png);
+}
+
+#[test]
+fn negative_size_secure_field_still_blacked_out() {
+    let cap = capture(100, 80, Point { x: 0.0, y: 0.0 }, 1.0);
+    // Same box as (20,10)-(50,25), written from the far corner.
+    let field = el("f", "x", "t", true, rect(50.0, 25.0, -30.0, -15.0));
+    let out = redact(&cap, &[field], &NeverShow::default());
+    check(&decode(&out), (20, 10, 50, 25));
+}
+
+#[test]
+fn nan_frame_on_secure_field_fails_closed() {
+    let cap = capture(100, 80, Point { x: 0.0, y: 0.0 }, 1.0);
+    let field = el("f", "x", "t", true, rect(f64::NAN, 0.0, 10.0, 10.0));
+    assert!(redact(&cap, &[field], &NeverShow::default()).is_empty());
+    let field = el("f", "x", "t", true, rect(0.0, 0.0, f64::INFINITY, 10.0));
+    assert!(redact(&cap, &[field], &NeverShow::default()).is_empty());
+}
+
+#[test]
+fn undecodable_png_fails_closed() {
+    let cap = Capture { png: vec![1, 2, 3, 4], origin: Point { x: 0.0, y: 0.0 }, scale: 1.0 };
+    assert!(redact(&cap, &[], &NeverShow::default()).is_empty());
+}
