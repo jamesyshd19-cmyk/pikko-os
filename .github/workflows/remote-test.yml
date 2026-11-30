@@ -44,6 +44,11 @@ jobs:
           docker system prune -af || true
           echo "--- df after"
           df -h /
+      - name: Allow unprivileged user namespaces (WebKit's bubblewrap sandbox)
+        run: |
+          # Ubuntu 24.04 runners restrict unprivileged user namespaces through AppArmor,
+          # which stops WebKit's bwrap sandbox ("bwrap: Failed to make / slave").
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
