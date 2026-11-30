@@ -94,12 +94,19 @@ fn tier_words(t: Tier) -> &'static str {
 }
 
 fn ago(unix: u64) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    ago_at(unix, now)
+}
+
+fn ago_at(unix: u64, now: u64) -> String {
     let secs = now.saturating_sub(unix);
     match secs {
         0..=59 => "just now".into(),
         60..=3599 => format!("{} min ago", secs / 60),
         3600..=86_399 => format!("{} h ago", secs / 3600),
+        86_400..=172_799 => "1 day ago".into(),
         _ => format!("{} days ago", secs / 86_400),
     }
 }
@@ -213,5 +220,33 @@ fn main() -> ExitCode {
             eprintln!("{}", strip_control(&msg, true));
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago_at;
+
+    #[test]
+    fn history_age_formats_at_unit_boundaries() {
+        let now = 1_000_000;
+        for (seconds, expected) in [
+            (0, "just now"),
+            (59, "just now"),
+            (60, "1 min ago"),
+            (3599, "59 min ago"),
+            (3600, "1 h ago"),
+            (86_399, "23 h ago"),
+            (86_400, "1 day ago"),
+            (172_799, "1 day ago"),
+            (172_800, "2 days ago"),
+        ] {
+            assert_eq!(ago_at(now - seconds, now), expected, "age in seconds: {seconds}");
+        }
+    }
+
+    #[test]
+    fn future_history_time_is_just_now() {
+        assert_eq!(ago_at(1_000_001, 1_000_000), "just now");
     }
 }
